@@ -2,7 +2,7 @@
 
 SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅·피팅·밸브·구조용 형강 플러그인**입니다.
 
-- **최신 버전:** `v0.7.0`
+- **최신 버전:** `v0.1.0`
 - **지원 호스트:** SolidCraft `0.55.0` 이상 (`craft:plugin@0.2.0`)
 - **자동 업데이트:** SolidCraft `Preferences > Plugins`에서 새 릴리스 자동 감지 지원 (`updates.github: nihaou/ks-asme-piping`)
 
@@ -33,7 +33,7 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
 3. 권한 확인 창에서 **`file` 명령 그룹**을 승인하고(외부 `.sc` 패밀리 라이브러리를 사용할 경우 `piping-lib` 폴더 경로 선택), **Install**을 클릭합니다.
 
 ### 방법 2: Releases에서 ZIP 다운로드 후 설치
-1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.7.0.zip`을 다운로드합니다.
+1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.1.0.zip`을 다운로드합니다.
 2. SolidCraft에서 **Preferences > Plugins > Install plugin…** 으로 ZIP 파일을 선택해 설치합니다.
 
 ---
@@ -54,6 +54,6 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
   ```powershell
   cargo test --lib
   cargo clippy --target wasm32-unknown-unknown -- -D warnings
-  solidcraft-cli plugin check ks-asme-piping-0.7.0.zip --json
+  solidcraft-cli plugin check ks-asme-piping-0.1.0.zip --json
   solidcraft-cli plugin test . --json --require-cases
   ```

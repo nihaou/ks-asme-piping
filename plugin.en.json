@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.7.0",
+ "version": "0.1.0",
  "min_host_version": "0.55.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"

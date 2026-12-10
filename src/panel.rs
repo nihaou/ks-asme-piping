@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·형강 도킹 패널 & 실시간 BOM 요약 모듈 (v0.7.0)
+//! SolidCraft KS·ASME 배관·형강 도킹 패널 & 실시간 BOM 요약 모듈 (v0.1.0)
 //!
 //! `ui@0.1` + `design@0.1` (`panel-plugin` 월드)를 구현하며,
 //! `design.changed` 리스너 및 모든 모델링 명령 완료 후 `document.inspect` / `inspect.measure`

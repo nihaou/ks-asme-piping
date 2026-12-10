@@ -891,7 +891,7 @@ def build_manifest(orig_pj: dict, lang: str) -> dict:
     return {
         "id": orig_pj["id"],
         "name": orig_pj["name"],
-        "version": "0.7.0",
+        "version": "0.1.0",
         "min_host_version": "0.55.0",
         "updates": {"github": "nihaou/ks-asme-piping"},
         "description": orig_pj["description"],
@@ -951,7 +951,7 @@ def main():
 
     ko_len = len(json.dumps(ko_new, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     en_len = len(json.dumps(en_new, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    print(f"Manifests updated (v0.7.0): KO={ko_len:,} B, EN={en_len:,} B (limit 65,536 B), parity OK!")
+    print(f"Manifests updated (v0.1.0): KO={ko_len:,} B, EN={en_len:,} B (limit 65,536 B), parity OK!")
 
 
 if __name__ == "__main__":
