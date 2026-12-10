@@ -1,0 +1,16 @@
+{
+  "entry": "refresh-bom",
+  "description": "Refresh docked Piping & Steel BOM panel on active design",
+  "design": "fixtures/pipe_path.sc",
+  "params": {},
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "panel": "piping-bom",
+        "total_items": 0,
+        "bom_row_count": 0
+      }
+    }
+  }
+}

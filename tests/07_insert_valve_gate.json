@@ -1,0 +1,27 @@
+{
+  "entry": "insert-valve",
+  "description": "Insert KS 10K DN50 Gate valve with two mating flanges at sketch mid",
+  "design": "fixtures/pipe_path.sc",
+  "params": {
+    "path_selection": [{"sketch": "PipePathSk", "curve": "l1"}],
+    "standard": "ks",
+    "dn": "50",
+    "valve_type": "gate",
+    "include_mating_flanges": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "valve_type": "gate",
+        "face_to_face_mm": 178.0
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

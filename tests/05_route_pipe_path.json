@@ -1,0 +1,28 @@
+{
+  "entry": "route-pipe",
+  "description": "Route KS DN50 pipe along sketch line with separated start and end flanges",
+  "design": "fixtures/pipe_path.sc",
+  "params": {
+    "path_selection": [{"sketch": "PipePathSk", "curve": "l1"}],
+    "standard": "ks",
+    "dn": "50",
+    "add_end_flange": true,
+    "separate_bodies": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "sketch_path",
+        "od_mm": 60.5,
+        "start_flange": true,
+        "end_flange": true
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

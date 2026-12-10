@@ -1,0 +1,26 @@
+{
+  "entry": "make",
+  "description": "KS DN50 90-degree Long Radius elbow",
+  "params": {
+    "category": "fitting",
+    "fitting_type": "elbow90",
+    "elbow_radius": "lr",
+    "standard": "ks",
+    "dn": "50",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "bend_radius_mm": 76.0,
+        "angle_deg": 90.0,
+        "od_mm": 60.5
+      }
+    },
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.001
+  }
+}

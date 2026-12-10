@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Long Radius 1.5D</title>
+  <path d="M10 54L10 36C10 21.64 21.64 10 36 10L54 10L54 24L36 24C29.37 24 24 29.37 24 36L24 54Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30 50C30 39 39 30 50 30" fill="none" stroke="#b9ddf8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

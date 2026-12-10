@@ -1,0 +1,2640 @@
+{
+ "id": "ks-asme-piping",
+ "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
+ "version": "0.7.0",
+ "min_host_version": "0.55.0",
+ "updates": {
+  "github": "nihaou/ks-asme-piping"
+ },
+ "description": "솔리드웍스 배관(Routing) 스타일의 4분할 리본 메뉴(배관 라우팅, 경로 플랜지 부착, 밸브 삽입, 원점 단품 생성) 및 부품별 개별 바디 분리를 지원하는 KS/ASME 배관 플러그인입니다.",
+ "capabilities": [
+  "commands@0.2",
+  "design@0.1",
+  "ui@0.1"
+ ],
+ "$defs": {
+  "pick_path": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "sketch_curve",
+     "edge"
+    ]
+   }
+  },
+  "std_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "ks",
+     "title": "KS (SPP / SPPS / KS B 1503 / 1522)"
+    },
+    {
+     "const": "asme",
+     "title": "ASME (B36.10 / B16.5 / B16.9)"
+    }
+   ],
+   "default": "ks"
+  },
+  "dn_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "6",
+     "title": "DN6 (1/8\")"
+    },
+    {
+     "const": "8",
+     "title": "DN8 (1/4\")"
+    },
+    {
+     "const": "10",
+     "title": "DN10 (3/8\")"
+    },
+    {
+     "const": "15",
+     "title": "15A / DN15 (1/2\")"
+    },
+    {
+     "const": "20",
+     "title": "20A / DN20 (3/4\")"
+    },
+    {
+     "const": "25",
+     "title": "25A / DN25 (1\")"
+    },
+    {
+     "const": "32",
+     "title": "32A / DN32 (1-1/4\")"
+    },
+    {
+     "const": "40",
+     "title": "40A / DN40 (1-1/2\")"
+    },
+    {
+     "const": "50",
+     "title": "50A / DN50 (2\")"
+    },
+    {
+     "const": "65",
+     "title": "65A / DN65 (2-1/2\")"
+    },
+    {
+     "const": "80",
+     "title": "80A / DN80 (3\")"
+    },
+    {
+     "const": "90",
+     "title": "90A / DN90 (3-1/2\")"
+    },
+    {
+     "const": "100",
+     "title": "100A / DN100 (4\")"
+    },
+    {
+     "const": "125",
+     "title": "125A / DN125 (5\")"
+    },
+    {
+     "const": "150",
+     "title": "150A / DN150 (6\")"
+    },
+    {
+     "const": "200",
+     "title": "200A / DN200 (8\")"
+    },
+    {
+     "const": "250",
+     "title": "250A / DN250 (10\")"
+    },
+    {
+     "const": "300",
+     "title": "300A / DN300 (12\")"
+    },
+    {
+     "const": "350",
+     "title": "350A / DN350 (14\")"
+    },
+    {
+     "const": "400",
+     "title": "400A / DN400 (16\")"
+    },
+    {
+     "const": "450",
+     "title": "450A / DN450 (18\")"
+    },
+    {
+     "const": "500",
+     "title": "500A / DN500 (20\")"
+    },
+    {
+     "const": "550",
+     "title": "550A / DN550 (22\")"
+    },
+    {
+     "const": "600",
+     "title": "600A / DN600 (24\")"
+    },
+    {
+     "const": "650",
+     "title": "DN650 (26\")"
+    },
+    {
+     "const": "700",
+     "title": "DN700 (28\")"
+    },
+    {
+     "const": "750",
+     "title": "DN750 (30\")"
+    },
+    {
+     "const": "800",
+     "title": "DN800 (32\")"
+    },
+    {
+     "const": "850",
+     "title": "DN850 (34\")"
+    },
+    {
+     "const": "900",
+     "title": "DN900 (36\")"
+    },
+    {
+     "const": "950",
+     "title": "DN950 (38\")"
+    },
+    {
+     "const": "1000",
+     "title": "DN1000 (40\")"
+    },
+    {
+     "const": "1050",
+     "title": "DN1050 (42\")"
+    },
+    {
+     "const": "1100",
+     "title": "DN1100 (44\")"
+    },
+    {
+     "const": "1150",
+     "title": "DN1150 (46\")"
+    },
+    {
+     "const": "1200",
+     "title": "DN1200 (48\")"
+    }
+   ],
+   "default": "50"
+  },
+  "schedule_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "SPP",
+     "title": "SPP (KS D 3507 일반배관용 탄소강관)"
+    },
+    {
+     "const": "40",
+     "title": "SPPS SCH 40 (KS D 3562 압력배관용)"
+    },
+    {
+     "const": "80",
+     "title": "SPPS SCH 80 (KS D 3562 압력배관용)"
+    }
+   ],
+   "default": "SPP"
+  },
+  "schedule_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "40",
+     "title": "SCH 40"
+    },
+    {
+     "const": "80",
+     "title": "SCH 80"
+    },
+    {
+     "const": "STD",
+     "title": "STD (Standard)"
+    },
+    {
+     "const": "XS",
+     "title": "XS (Extra Strong)"
+    },
+    {
+     "const": "5",
+     "title": "SCH 5"
+    },
+    {
+     "const": "10",
+     "title": "SCH 10"
+    },
+    {
+     "const": "20",
+     "title": "SCH 20"
+    },
+    {
+     "const": "30",
+     "title": "SCH 30"
+    },
+    {
+     "const": "60",
+     "title": "SCH 60"
+    },
+    {
+     "const": "100",
+     "title": "SCH 100"
+    },
+    {
+     "const": "120",
+     "title": "SCH 120"
+    },
+    {
+     "const": "140",
+     "title": "SCH 140"
+    },
+    {
+     "const": "160",
+     "title": "SCH 160"
+    },
+    {
+     "const": "XXS",
+     "title": "XXS (Double Extra Strong)"
+    }
+   ],
+   "default": "40"
+  },
+  "rating_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "10K",
+     "title": "KS 10K"
+    },
+    {
+     "const": "20K",
+     "title": "KS 20K"
+    }
+   ],
+   "default": "10K"
+  },
+  "rating_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "CL150",
+     "title": "ASME Class 150 (150#)"
+    },
+    {
+     "const": "CL300",
+     "title": "ASME Class 300 (300#)"
+    },
+    {
+     "const": "CL400",
+     "title": "ASME Class 400 (400#)"
+    },
+    {
+     "const": "CL600",
+     "title": "ASME Class 600 (600#)"
+    },
+    {
+     "const": "CL900",
+     "title": "ASME Class 900 (900#)"
+    },
+    {
+     "const": "CL1500",
+     "title": "ASME Class 1500 (1500#)"
+    },
+    {
+     "const": "CL2500",
+     "title": "ASME Class 2500 (2500#)"
+    }
+   ],
+   "default": "CL150"
+  },
+  "flange_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "so",
+     "title": "삽입용접 - Slip-On (10K SOP / 20K SOH)",
+     "x-solidcraft-icon": "icons/flange_so.svg"
+    },
+    {
+     "const": "bl",
+     "title": "블라인드(맹판) - Blind (BL)",
+     "x-solidcraft-icon": "icons/flange_bl.svg"
+    }
+   ],
+   "default": "so"
+  },
+  "flange_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "wn",
+     "title": "웰드넥 - Weld Neck (WN)",
+     "x-solidcraft-icon": "icons/flange_wn.svg"
+    },
+    {
+     "const": "so",
+     "title": "슬립온 - Slip-On (SO)",
+     "x-solidcraft-icon": "icons/flange_so.svg"
+    },
+    {
+     "const": "bl",
+     "title": "블라인드(맹판) - Blind (BL)",
+     "x-solidcraft-icon": "icons/flange_bl.svg"
+    }
+   ],
+   "default": "so"
+  },
+  "facing_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "rf",
+     "title": "돌출면 - Raised Face (RF)",
+     "x-solidcraft-icon": "icons/facing_rf.svg"
+    },
+    {
+     "const": "ff",
+     "title": "평면 - Flat Face (FF)",
+     "x-solidcraft-icon": "icons/facing_ff.svg"
+    }
+   ],
+   "default": "rf"
+  },
+  "corner_elbow_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "lr",
+     "title": "Long Radius (1.5D 표준 엘보우)",
+     "x-solidcraft-icon": "icons/elbow_lr.svg"
+    },
+    {
+     "const": "sr",
+     "title": "Short Radius (1.0D 숏 엘보우)",
+     "x-solidcraft-icon": "icons/elbow_sr.svg"
+    },
+    {
+     "const": "custom",
+     "title": "사용자 지정 반경 (R)"
+    },
+    {
+     "const": "none",
+     "title": "적용 안 함 (직각 유지)"
+    }
+   ],
+   "default": "lr"
+  },
+  "corner_radius_opt": {
+   "type": "number",
+   "minimum": 1,
+   "maximum": 5000,
+   "default": 100
+  },
+  "part_source_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "library_first",
+     "title": "라이브러리 우선 (.sc 패밀리 + Piping_Library)"
+    },
+    {
+     "const": "parametric",
+     "title": "파라메트릭 직접 생성 (서브어셈블리 + 히스토리 숨김)"
+    }
+   ],
+   "default": "library_first"
+  }
+ },
+ "runtime": {
+  "module": "piping.wasm",
+  "ribbon_groups": [
+   {
+    "label": "배관·형강",
+    "icon": "icons/piping.svg",
+    "entries": [
+     "route-pipe",
+     "attach-flange",
+     "insert-valve",
+     "make"
+    ]
+   }
+  ],
+  "entries": [
+   {
+    "name": "route-pipe",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS·ASME 배관 라우팅"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS·ASME 배관 라우팅"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "배관 라우팅 (경로·엘보·T·레듀샤)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "경로 선 선택 (뷰포트에서 스케치 선분 클릭)",
+       "x-solidcraft-section": "1. 경로 및 관경 규격"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "적용 규격",
+       "default": "ks"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "호칭경 (A / DN / NPS)",
+       "default": "50"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS 관종 / 스케줄",
+       "default": "SPP",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME 스케줄 (B36.10)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "separate_bodies": {
+       "type": "boolean",
+       "title": "부품별 개별 바디 분리 (솔리드웍스 방식)",
+       "default": true
+      },
+      "auto_elbow": {
+       "type": "boolean",
+       "title": "연결부 엘보우(R) 적용",
+       "default": false,
+       "x-solidcraft-section": "2. 코너 엘보우 (R)"
+      },
+      "elbow_apply_mode": {
+       "type": "string",
+       "title": "엘보우 적용 방식",
+       "x-solidcraft-visible-when": {
+        "field": "auto_elbow",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "uniform",
+         "title": "모든 코너 동일 규격 적용"
+        },
+        {
+         "const": "per_corner",
+         "title": "코너별 개별 지정 (1~6번)"
+        }
+       ],
+       "default": "uniform"
+      },
+      "close_loop_elbow": {
+       "type": "boolean",
+       "title": "닫힌 루프 마지막 코너도 엘보우 적용",
+       "x-solidcraft-visible-when": {
+        "field": "auto_elbow",
+        "eq": true
+       },
+       "default": false
+      },
+      "pipe_elbow_radius": {
+       "type": "string",
+       "title": "엘보우 곡률 반경",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "uniform"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "Long Radius (1.5D 표준)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "Short Radius (1.0D 숏)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr"
+      },
+      "corner_1_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "1번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_1_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "1번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_1_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_2_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "2번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_2_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "2번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_2_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_3_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "3번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_3_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "3번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_3_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_4_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "4번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_4_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "4번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_4_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_5_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "5번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_5_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "5번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_5_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_6_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "6번 코너 엘보우",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_6_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "6번 코너 반경 R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_6_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "add_branch_tee": {
+       "type": "boolean",
+       "title": "T 배관 (분기선) 추가",
+       "default": false,
+       "x-solidcraft-section": "3. T 분기 · 이경(레듀샤) 연결"
+      },
+      "branch_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "분기(T) 경로 선 선택",
+       "x-solidcraft-visible-when": {
+        "field": "add_branch_tee",
+        "eq": true
+       }
+      },
+      "branch_dn": {
+       "type": "string",
+       "title": "분기(T) 관경 (동경/이경)",
+       "x-solidcraft-visible-when": {
+        "field": "add_branch_tee",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "same",
+         "title": "본관과 동일 (동경 T)"
+        },
+        {
+         "const": "6",
+         "title": "DN6 (1/8\")"
+        },
+        {
+         "const": "8",
+         "title": "DN8 (1/4\")"
+        },
+        {
+         "const": "10",
+         "title": "DN10 (3/8\")"
+        },
+        {
+         "const": "15",
+         "title": "15A / DN15 (1/2\")"
+        },
+        {
+         "const": "20",
+         "title": "20A / DN20 (3/4\")"
+        },
+        {
+         "const": "25",
+         "title": "25A / DN25 (1\")"
+        },
+        {
+         "const": "32",
+         "title": "32A / DN32 (1-1/4\")"
+        },
+        {
+         "const": "40",
+         "title": "40A / DN40 (1-1/2\")"
+        },
+        {
+         "const": "50",
+         "title": "50A / DN50 (2\")"
+        },
+        {
+         "const": "65",
+         "title": "65A / DN65 (2-1/2\")"
+        },
+        {
+         "const": "80",
+         "title": "80A / DN80 (3\")"
+        },
+        {
+         "const": "90",
+         "title": "90A / DN90 (3-1/2\")"
+        },
+        {
+         "const": "100",
+         "title": "100A / DN100 (4\")"
+        },
+        {
+         "const": "125",
+         "title": "125A / DN125 (5\")"
+        },
+        {
+         "const": "150",
+         "title": "150A / DN150 (6\")"
+        },
+        {
+         "const": "200",
+         "title": "200A / DN200 (8\")"
+        },
+        {
+         "const": "250",
+         "title": "250A / DN250 (10\")"
+        },
+        {
+         "const": "300",
+         "title": "300A / DN300 (12\")"
+        },
+        {
+         "const": "350",
+         "title": "350A / DN350 (14\")"
+        },
+        {
+         "const": "400",
+         "title": "400A / DN400 (16\")"
+        },
+        {
+         "const": "450",
+         "title": "450A / DN450 (18\")"
+        },
+        {
+         "const": "500",
+         "title": "500A / DN500 (20\")"
+        },
+        {
+         "const": "550",
+         "title": "550A / DN550 (22\")"
+        },
+        {
+         "const": "600",
+         "title": "600A / DN600 (24\")"
+        },
+        {
+         "const": "650",
+         "title": "DN650 (26\")"
+        },
+        {
+         "const": "700",
+         "title": "DN700 (28\")"
+        },
+        {
+         "const": "750",
+         "title": "DN750 (30\")"
+        },
+        {
+         "const": "800",
+         "title": "DN800 (32\")"
+        },
+        {
+         "const": "850",
+         "title": "DN850 (34\")"
+        },
+        {
+         "const": "900",
+         "title": "DN900 (36\")"
+        },
+        {
+         "const": "950",
+         "title": "DN950 (38\")"
+        },
+        {
+         "const": "1000",
+         "title": "DN1000 (40\")"
+        },
+        {
+         "const": "1050",
+         "title": "DN1050 (42\")"
+        },
+        {
+         "const": "1100",
+         "title": "DN1100 (44\")"
+        },
+        {
+         "const": "1150",
+         "title": "DN1150 (46\")"
+        },
+        {
+         "const": "1200",
+         "title": "DN1200 (48\")"
+        }
+       ],
+       "default": "same"
+      },
+      "branch_end_flange": {
+       "type": "boolean",
+       "title": "분기(T) 끝단 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_branch_tee",
+          "eq": true
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": false
+      },
+      "add_reducer": {
+       "type": "boolean",
+       "title": "직선 이경 연결 (레듀샤 추가)",
+       "default": false
+      },
+      "reducer_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "이경 연결 경로 선 선택",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       }
+      },
+      "reducer_dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "이경 연결 관경 (DN)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       }
+      },
+      "reducer_position": {
+       "type": "string",
+       "title": "레듀샤 배치 위치",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "center",
+         "title": "선 접합 중간점 (중심 정렬)"
+        },
+        {
+         "const": "front",
+         "title": "레듀샤 앞면 (입구 정렬)"
+        },
+        {
+         "const": "back",
+         "title": "레듀샤 뒷면 (출구 정렬)"
+        }
+       ],
+       "default": "center"
+      },
+      "reducer_end_flange": {
+       "type": "boolean",
+       "title": "이경 연결 끝단 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_reducer",
+          "eq": true
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": false
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "끝단 플랜지 추가",
+       "default": false,
+       "x-solidcraft-section": "4. 끝단 플랜지 · 가스켓"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 압력 등급",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 압력 등급",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "끝단 가스켓/용접 간격 (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 20,
+       "default": 0
+      },
+      "start_flange_enabled": {
+       "type": "boolean",
+       "title": "시작단 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "default": true
+      },
+      "start_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "시작단 KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "start_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "시작단 ASME 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "start_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "시작단 페이싱",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "end_flange_enabled": {
+       "type": "boolean",
+       "title": "끝단 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "default": true
+      },
+      "end_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "끝단 KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "end_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "끝단 ASME 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "end_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "끝단 페이싱",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "부품 생성 방식",
+       "description": "Piping_Library 서브어셈블리에 .sc 패밀리 테이블 부품을 배치해 트리를 정리합니다(권한 미허용/프리뷰 시 자동 폴백)."
+      }
+     },
+     "x-solidcraft-icon": "icons/route_pipe.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "attach-flange",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS·ASME 플랜지 부착"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS·ASME 플랜지 부착"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "경로 플랜지 부착 (끝단/맞댐쌍)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "대상 경로 선 선택 (뷰포트 클릭)",
+       "x-solidcraft-section": "1. 부착 경로 및 위치"
+      },
+      "attach_position": {
+       "type": "string",
+       "title": "플랜지 부착 위치",
+       "oneOf": [
+        {
+         "const": "end",
+         "title": "선 끝점 (t=1.0)"
+        },
+        {
+         "const": "start",
+         "title": "선 시작점 (t=0.0)"
+        },
+        {
+         "const": "both",
+         "title": "양 끝단 모두"
+        },
+        {
+         "const": "mid",
+         "title": "선 중간 지점 (t=0.5)"
+        },
+        {
+         "const": "custom_t",
+         "title": "사용자 비율 위치 (0~1)"
+        }
+       ],
+       "default": "end"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "경로 위치 비율 (0.0=시작 ~ 1.0=끝)",
+       "x-solidcraft-visible-when": {
+        "field": "attach_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "flange_offset": {
+       "type": "number",
+       "title": "축 방향 오프셋 (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0
+      },
+      "flip_direction": {
+       "type": "boolean",
+       "title": "플랜지 방향 반전",
+       "default": false
+      },
+      "pair_mating_flange": {
+       "type": "boolean",
+       "title": "맞댐 쌍 플랜지 (가스켓 간격 포함)",
+       "default": false
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "가스켓 간격 (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "pair_mating_flange",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 20,
+       "default": 3
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "적용 규격",
+       "default": "ks",
+       "x-solidcraft-section": "2. 플랜지 규격 및 형식"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "호칭경 (DN)",
+       "default": "50"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 압력 등급",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 압력 등급",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME 플랜지 형식",
+       "default": "wn",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "페이싱 (면 형상)",
+       "default": "rf"
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "부품 생성 방식",
+       "description": "Piping_Library 서브어셈블리에 .sc 패밀리 테이블 부품을 배치해 트리를 정리합니다(권한 미허용/프리뷰 시 자동 폴백)."
+      }
+     },
+     "x-solidcraft-icon": "icons/attach_flange.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "insert-valve",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS·ASME 밸브 삽입"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS·ASME 밸브 삽입"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "배관 밸브 삽입 (게이트·볼·글로브·체크·버터플라이)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "밸브 삽입 경로 선 선택 (뷰포트 클릭)",
+       "x-solidcraft-section": "1. 밸브 종류 및 삽입 위치"
+      },
+      "valve_type": {
+       "type": "string",
+       "title": "밸브 종류 (ASME B16.10 / KS B 2350)",
+       "oneOf": [
+        {
+         "const": "gate",
+         "title": "게이트 밸브 (Gate Valve)",
+         "x-solidcraft-icon": "icons/valve_gate.svg"
+        },
+        {
+         "const": "ball",
+         "title": "볼 밸브 (Ball Valve)",
+         "x-solidcraft-icon": "icons/valve_ball.svg"
+        },
+        {
+         "const": "globe",
+         "title": "글로브 밸브 (Globe Valve)",
+         "x-solidcraft-icon": "icons/valve_globe.svg"
+        },
+        {
+         "const": "check",
+         "title": "스윙 체크 밸브 (Check Valve)",
+         "x-solidcraft-icon": "icons/valve_check.svg"
+        },
+        {
+         "const": "butterfly",
+         "title": "버터플라이 밸브 (Wafer Butterfly)",
+         "x-solidcraft-icon": "icons/valve_butterfly.svg"
+        }
+       ],
+       "default": "gate"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "적용 규격",
+       "default": "ks",
+       "x-solidcraft-section": "2. 규격 및 상대 플랜지"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "호칭경 (DN)",
+       "default": "50"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 압력 등급",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 압력 등급",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "valve_position": {
+       "type": "string",
+       "title": "밸브 배치 위치",
+       "oneOf": [
+        {
+         "const": "mid",
+         "title": "선 중앙 (t=0.5)"
+        },
+        {
+         "const": "start",
+         "title": "선 시작점 (t=0.0)"
+        },
+        {
+         "const": "end",
+         "title": "선 끝점 (t=1.0)"
+        },
+        {
+         "const": "custom_t",
+         "title": "사용자 비율 위치 (0~1)"
+        }
+       ],
+       "default": "mid"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "경로 위치 비율 (0.0~1.0)",
+       "x-solidcraft-visible-when": {
+        "field": "valve_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "valve_offset": {
+       "type": "number",
+       "title": "축 방향 오프셋 (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0
+      },
+      "include_mating_flanges": {
+       "type": "boolean",
+       "title": "양쪽 상대 플랜지 자동 부착 (개별 바디)",
+       "default": true
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "가스켓 간격 (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "include_mating_flanges",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 15,
+       "default": 2
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "부품 생성 방식",
+       "description": "Piping_Library 서브어셈블리에 .sc 패밀리 테이블 부품을 배치해 트리를 정리합니다(권한 미허용/프리뷰 시 자동 폴백)."
+      }
+     },
+     "x-solidcraft-icon": "icons/insert_valve.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "make",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS·ASME 단품·피팅·형강"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS·ASME 단품·피팅·형강"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "단품 생성 (원점 배관·피팅·플랜지·형강)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "category": {
+       "type": "string",
+       "title": "부품 대분류",
+       "oneOf": [
+        {
+         "const": "pipe",
+         "title": "배관 파이프 (직관)",
+         "x-solidcraft-icon": "icons/pipe.svg"
+        },
+        {
+         "const": "fitting",
+         "title": "배관 피팅 (90°/45° 엘보 · 티 · 리듀서)",
+         "x-solidcraft-icon": "icons/fitting.svg"
+        },
+        {
+         "const": "flange",
+         "title": "표준 플랜지 (WN / SO / BL)",
+         "x-solidcraft-icon": "icons/flange.svg"
+        },
+        {
+         "const": "steel",
+         "title": "표준 형강 (H형강 · ㄷ형강 · ㄱ형강 · IPE · 각관)",
+         "x-solidcraft-icon": "icons/steel.svg"
+        }
+       ],
+       "default": "pipe",
+       "x-solidcraft-section": "1. 부품 대분류"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "적용 규격",
+       "default": "ks",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "in": [
+         "pipe",
+         "fitting",
+         "flange"
+        ]
+       },
+       "x-solidcraft-section": "2. 규격 및 치수"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "호칭경 (A / DN / NPS)",
+       "default": "50",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "in": [
+         "pipe",
+         "fitting",
+         "flange"
+        ]
+       }
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS 관종 / 스케줄",
+       "default": "SPP",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "in": [
+           "pipe",
+           "fitting"
+          ]
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME 스케줄 (B36.10)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "in": [
+           "pipe",
+           "fitting"
+          ]
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "pipe_length": {
+       "type": "number",
+       "title": "배관 길이 (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "pipe"
+       },
+       "minimum": 1,
+       "maximum": 12000,
+       "default": 1000
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "끝단 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "pipe"
+       },
+       "default": false,
+       "x-solidcraft-section": "3. 양단 플랜지 옵션"
+      },
+      "start_flange_enabled": {
+       "type": "boolean",
+       "title": "시작단(Z=0) 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": true
+      },
+      "start_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "시작단 KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "start_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "시작단 ASME 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "start_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "시작단 페이싱",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "start_flange_offset": {
+       "type": "number",
+       "title": "시작단 오프셋 (mm, 전체 길이 연동)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       },
+       "minimum": -12000,
+       "maximum": 12000,
+       "default": 0
+      },
+      "end_flange_enabled": {
+       "type": "boolean",
+       "title": "끝단(Z=L) 플랜지 추가",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": true
+      },
+      "end_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "끝단 KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "end_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "끝단 ASME 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "end_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "끝단 페이싱",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "end_flange_offset": {
+       "type": "number",
+       "title": "끝단 오프셋 (mm, 전체 길이 연동)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       },
+       "minimum": -12000,
+       "maximum": 12000,
+       "default": 0
+      },
+      "fitting_type": {
+       "type": "string",
+       "title": "피팅 종류",
+       "x-solidcraft-section": "4. 피팅 상세 옵션",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "fitting"
+       },
+       "oneOf": [
+        {
+         "const": "elbow90",
+         "title": "90° 엘보 (90° Elbow)",
+         "x-solidcraft-icon": "icons/elbow90.svg"
+        },
+        {
+         "const": "elbow45",
+         "title": "45° 엘보 (45° Elbow)",
+         "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "tee",
+         "title": "동경 티 (Equal Tee)",
+         "x-solidcraft-icon": "icons/tee.svg"
+        },
+        {
+         "const": "reducer_con",
+         "title": "동심 리듀서 (Concentric Reducer)",
+         "x-solidcraft-icon": "icons/reducer.svg"
+        }
+       ],
+       "default": "elbow90"
+      },
+      "elbow_radius": {
+       "type": "string",
+       "title": "엘보 곡률 반경",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "elbow90"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "롱 엘보 - Long Radius (1.5D)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "숏 엘보 - Short Radius (1.0D, 25A 이상)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr"
+      },
+      "reducer_dn2": {
+       "type": "string",
+       "title": "축소측 호칭경 (DN2, 주배관보다 작은 구경)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "reducer_con"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "15",
+         "title": "15A / DN15 (1/2\")"
+        },
+        {
+         "const": "20",
+         "title": "20A / DN20 (3/4\")"
+        },
+        {
+         "const": "25",
+         "title": "25A / DN25 (1\")"
+        },
+        {
+         "const": "32",
+         "title": "32A / DN32 (1-1/4\")"
+        },
+        {
+         "const": "40",
+         "title": "40A / DN40 (1-1/2\")"
+        },
+        {
+         "const": "50",
+         "title": "50A / DN50 (2\")"
+        },
+        {
+         "const": "65",
+         "title": "65A / DN65 (2-1/2\")"
+        },
+        {
+         "const": "80",
+         "title": "80A / DN80 (3\")"
+        },
+        {
+         "const": "90",
+         "title": "90A / DN90 (3-1/2\")"
+        },
+        {
+         "const": "100",
+         "title": "100A / DN100 (4\")"
+        },
+        {
+         "const": "125",
+         "title": "125A / DN125 (5\")"
+        },
+        {
+         "const": "150",
+         "title": "150A / DN150 (6\")"
+        },
+        {
+         "const": "200",
+         "title": "200A / DN200 (8\")"
+        },
+        {
+         "const": "250",
+         "title": "250A / DN250 (10\")"
+        },
+        {
+         "const": "300",
+         "title": "300A / DN300 (12\")"
+        },
+        {
+         "const": "350",
+         "title": "350A / DN350 (14\")"
+        },
+        {
+         "const": "400",
+         "title": "400A / DN400 (16\")"
+        },
+        {
+         "const": "450",
+         "title": "450A / DN450 (18\")"
+        },
+        {
+         "const": "500",
+         "title": "500A / DN500 (20\")"
+        },
+        {
+         "const": "550",
+         "title": "550A / DN550 (22\")"
+        }
+       ],
+       "default": "40"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 압력 등급 (KS B 1503)",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         }
+        ]
+       },
+       "x-solidcraft-section": "5. 플랜지 상세 옵션"
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 압력 등급 (B16.5)",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         }
+        ]
+       },
+       "x-solidcraft-section": "5. 플랜지 상세 옵션"
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS 플랜지 형식",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME 플랜지 형식",
+       "default": "wn",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "페이싱 (면 형상)",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "field": "category",
+          "eq": "flange"
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "steel_type": {
+       "type": "string",
+       "title": "형강 종류",
+       "x-solidcraft-section": "6. 형강 상세 옵션",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       },
+       "oneOf": [
+        {
+         "const": "hbeam",
+         "title": "KS H형강 (H-Beam, KS D 3502)",
+         "x-solidcraft-icon": "icons/hbeam.svg"
+        },
+        {
+         "const": "channel",
+         "title": "KS ㄷ형강 (Channel, KS D 3502)",
+         "x-solidcraft-icon": "icons/channel.svg"
+        },
+        {
+         "const": "angle",
+         "title": "등변 ㄱ형강 (Angle Equal)",
+         "x-solidcraft-icon": "icons/angle.svg"
+        },
+        {
+         "const": "ipe",
+         "title": "I형강 (I-Section IPE)",
+         "x-solidcraft-icon": "icons/ipe.svg"
+        },
+        {
+         "const": "shs",
+         "title": "정사각관 (Square Tube / SHS)",
+         "x-solidcraft-icon": "icons/shs.svg"
+        }
+       ],
+       "default": "hbeam"
+      },
+      "hbeam_size": {
+       "type": "string",
+       "title": "KS H형강 규격 (H×B×t1×t2 mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "hbeam"
+         }
+        ]
+       },
+       "enum": [
+        "100x100x6x8",
+        "125x125x6.5x9",
+        "150x75x5x7",
+        "150x150x7x10",
+        "175x175x7.5x11",
+        "200x100x5.5x8",
+        "200x200x8x12",
+        "250x125x6x9",
+        "250x250x9x14",
+        "300x150x6.5x9",
+        "300x300x10x15",
+        "350x175x7x11",
+        "350x350x12x19",
+        "400x200x8x13",
+        "400x400x13x21",
+        "450x200x9x14",
+        "500x200x10x16",
+        "600x200x11x17"
+       ],
+       "default": "200x200x8x12"
+      },
+      "channel_size": {
+       "type": "string",
+       "title": "KS ㄷ형강 규격 (H×B×t1×t2 mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "channel"
+         }
+        ]
+       },
+       "enum": [
+        "75x40x5x7",
+        "100x50x5x7.5",
+        "125x65x6x8",
+        "150x75x6.5x10",
+        "150x75x9x12.5",
+        "180x75x7x10.5",
+        "200x80x7.5x11",
+        "200x90x8x13.5",
+        "250x90x9x13",
+        "250x90x11x14.5",
+        "300x90x9x13",
+        "300x90x10x15.5",
+        "380x100x10.5x16"
+       ],
+       "default": "150x75x6.5x10"
+      },
+      "angle_size": {
+       "type": "string",
+       "title": "ㄱ형강 규격 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "angle"
+         }
+        ]
+       },
+       "enum": [
+        "25x25x3",
+        "25x25x5",
+        "30x30x3",
+        "30x30x5",
+        "40x40x3",
+        "40x40x4",
+        "40x40x5",
+        "40x40x6",
+        "45x45x3",
+        "45x45x4",
+        "45x45x5",
+        "45x45x6",
+        "50x50x3",
+        "50x50x4",
+        "50x50x5",
+        "50x50x6",
+        "50x50x8"
+       ],
+       "default": "50x50x5"
+      },
+      "ipe_size": {
+       "type": "string",
+       "title": "IPE 형강 규격",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "ipe"
+         }
+        ]
+       },
+       "enum": [
+        "IPE-AA 100",
+        "IPE 100",
+        "IPE-AA 120",
+        "IPE 120",
+        "IPE-AA 140",
+        "IPE 140",
+        "IPE-AA 160",
+        "IPE 160",
+        "IPE-AA 180",
+        "IPE 180",
+        "IPE-AA 200",
+        "IPE 200"
+       ],
+       "default": "IPE 100"
+      },
+      "shs_size": {
+       "type": "string",
+       "title": "정사각관 규격 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "shs"
+         }
+        ]
+       },
+       "enum": [
+        "25x25x2.0",
+        "25x25x2.5",
+        "25x25x3.0",
+        "32x32x2.5",
+        "32x32x3.0",
+        "38x38x2.0",
+        "38x38x3.0",
+        "38x38x3.5",
+        "50x50x2.5",
+        "50x50x3.0",
+        "50x50x3.5",
+        "50x50x4.0",
+        "50x50x4.5"
+       ],
+       "default": "50x50x3.0"
+      },
+      "steel_length": {
+       "type": "number",
+       "title": "형강 길이 (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       },
+       "minimum": 1,
+       "maximum": 12000,
+       "default": 1000
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "부품 생성 방식",
+       "description": "Piping_Library 서브어셈블리에 .sc 패밀리 테이블 부품을 배치해 트리를 정리합니다(권한 미허용/프리뷰 시 자동 폴백)."
+      }
+     },
+     "required": [
+      "category"
+     ],
+     "x-solidcraft-icon": "icons/piping.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "refresh-bom",
+    "kind": "command",
+    "effect": "read",
+    "slots": [],
+    "input_schema": {
+     "type": "object",
+     "title": "배관·형강 BOM 새로고침",
+     "description": "활성 도면의 B-rep 치수와 중량을 집계해 배관·형강 BOM 패널을 갱신합니다.",
+     "properties": {}
+    }
+   }
+  ],
+  "commands": [
+   "solid.cylinder",
+   "solid.cone",
+   "solid.box",
+   "solid.revolve",
+   "sketch.create",
+   "sketch.circle.center",
+   "sketch.finish",
+   "solid.pipe",
+   "construct.plane.along_path",
+   "construct.plane.offset",
+   "solid.extrude",
+   "sketch.edit",
+   "sketch.fillet",
+   "solid.combine",
+   "component.list",
+   "component.create",
+   "component.activate",
+   "component.hide_history",
+   "component.insert_design",
+   "occurrence.copy",
+   "occurrence.align",
+   "plugin.preview",
+   "document.inspect",
+   "inspect.measure"
+  ],
+  "limits": {
+   "fuel": 50000000000,
+   "memory_mib": 128,
+   "deadline_ms": 30000
+  },
+  "permissions": {
+   "files": [
+    {
+     "name": "piping-lib",
+     "read": true,
+     "write": false
+    }
+   ],
+   "clock": false,
+   "command_groups": [
+    "file"
+   ]
+  },
+  "listeners": [
+   {
+    "entry": "refresh-bom",
+    "on": [
+     "design.changed"
+    ]
+   }
+  ],
+  "ui": {
+   "ui_version": 1,
+   "panels": [
+    {
+     "id": "piping-bom",
+     "title": "배관·형강 BOM 요약",
+     "zones": [
+      "right",
+      "bottom"
+     ],
+     "layout": {
+      "root": 0,
+      "nodes": [
+       {
+        "widget": {
+         "group": [
+          1,
+          2,
+          3,
+          4
+         ]
+        }
+       },
+       {
+        "widget": {
+         "toolbar": [
+          {
+           "label": "BOM 새로고침",
+           "icon": null,
+           "entry": "refresh-bom"
+          }
+         ]
+        }
+       },
+       {
+        "widget": {
+         "text": "활성 도면의 배관 · 피팅 · 플랜지 · 밸브 · 형강 실시간 물량(BOM) 요약"
+        }
+       },
+       {
+        "widget": {
+         "form": {
+          "bind": "/summary",
+          "fields": [
+           {
+            "key": "design_name",
+            "label": "활성 도면",
+            "kind": "text",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_items",
+            "label": "총 부재 수",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_mass_kg",
+            "label": "총 중량 (kg)",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_volume_cm3",
+            "label": "총 체적 (cm³)",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           }
+          ]
+         }
+        }
+       },
+       {
+        "widget": {
+         "table": {
+          "bind": "/bom",
+          "row_id": "id",
+          "columns": [
+           {
+            "key": "category",
+            "label": "구분",
+            "unit": null
+           },
+           {
+            "key": "name",
+            "label": "품명 / 규격",
+            "unit": null
+           },
+           {
+            "key": "qty",
+            "label": "수량",
+            "unit": null
+           },
+           {
+            "key": "dims",
+            "label": "외형 치수 (mm)",
+            "unit": null
+           },
+           {
+            "key": "mass_kg",
+            "label": "중량 (kg)",
+            "unit": null
+           },
+           {
+            "key": "volume_cm3",
+            "label": "체적 (cm³)",
+            "unit": null
+           }
+          ],
+          "select": "single",
+          "on_select": null,
+          "on_edit": null
+         }
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "workspaces": []
+  }
+ }
+}

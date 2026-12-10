@@ -1,0 +1,30 @@
+{
+  "entry": "make",
+  "description": "Origin KS DN50 SCH40 pipe with end flanges (parametric mode)",
+  "params": {
+    "category": "pipe",
+    "standard": "ks",
+    "dn": "50",
+    "schedule_ks": "40",
+    "pipe_length": 1000,
+    "add_end_flange": true,
+    "start_flange_enabled": true,
+    "end_flange_enabled": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "od_mm": 60.5,
+        "total_length_mm": 1000.0,
+        "start_flange": true,
+        "end_flange": true
+      }
+    },
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.001
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "entry": "make",
+  "description": "KS 10K DN100 Slip-On Raised Face flange",
+  "params": {
+    "category": "flange",
+    "standard": "ks",
+    "rating_ks": "10K",
+    "flange_type_ks": "so",
+    "facing": "rf",
+    "dn": "100",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "od_mm": 210.0,
+        "pcd_mm": 175.0,
+        "bolt_qty": 8
+      }
+    },
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.001
+  }
+}

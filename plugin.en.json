@@ -1,0 +1,2640 @@
+{
+ "id": "ks-asme-piping",
+ "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
+ "version": "0.7.0",
+ "min_host_version": "0.55.0",
+ "updates": {
+  "github": "nihaou/ks-asme-piping"
+ },
+ "description": "SolidWorks Routing-style KS/ASME piping plugin with 4 ribbon tools (Route Pipe, Attach Flange, Insert Valve, Standalone Parts) and per-component body separation.",
+ "capabilities": [
+  "commands@0.2",
+  "design@0.1",
+  "ui@0.1"
+ ],
+ "$defs": {
+  "pick_path": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "sketch_curve",
+     "edge"
+    ]
+   }
+  },
+  "std_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "ks",
+     "title": "KS (SPP / SPPS / KS B 1503 / 1522)"
+    },
+    {
+     "const": "asme",
+     "title": "ASME (B36.10 / B16.5 / B16.9)"
+    }
+   ],
+   "default": "ks"
+  },
+  "dn_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "6",
+     "title": "DN6 (1/8\")"
+    },
+    {
+     "const": "8",
+     "title": "DN8 (1/4\")"
+    },
+    {
+     "const": "10",
+     "title": "DN10 (3/8\")"
+    },
+    {
+     "const": "15",
+     "title": "15A / DN15 (1/2\")"
+    },
+    {
+     "const": "20",
+     "title": "20A / DN20 (3/4\")"
+    },
+    {
+     "const": "25",
+     "title": "25A / DN25 (1\")"
+    },
+    {
+     "const": "32",
+     "title": "32A / DN32 (1-1/4\")"
+    },
+    {
+     "const": "40",
+     "title": "40A / DN40 (1-1/2\")"
+    },
+    {
+     "const": "50",
+     "title": "50A / DN50 (2\")"
+    },
+    {
+     "const": "65",
+     "title": "65A / DN65 (2-1/2\")"
+    },
+    {
+     "const": "80",
+     "title": "80A / DN80 (3\")"
+    },
+    {
+     "const": "90",
+     "title": "90A / DN90 (3-1/2\")"
+    },
+    {
+     "const": "100",
+     "title": "100A / DN100 (4\")"
+    },
+    {
+     "const": "125",
+     "title": "125A / DN125 (5\")"
+    },
+    {
+     "const": "150",
+     "title": "150A / DN150 (6\")"
+    },
+    {
+     "const": "200",
+     "title": "200A / DN200 (8\")"
+    },
+    {
+     "const": "250",
+     "title": "250A / DN250 (10\")"
+    },
+    {
+     "const": "300",
+     "title": "300A / DN300 (12\")"
+    },
+    {
+     "const": "350",
+     "title": "350A / DN350 (14\")"
+    },
+    {
+     "const": "400",
+     "title": "400A / DN400 (16\")"
+    },
+    {
+     "const": "450",
+     "title": "450A / DN450 (18\")"
+    },
+    {
+     "const": "500",
+     "title": "500A / DN500 (20\")"
+    },
+    {
+     "const": "550",
+     "title": "550A / DN550 (22\")"
+    },
+    {
+     "const": "600",
+     "title": "600A / DN600 (24\")"
+    },
+    {
+     "const": "650",
+     "title": "DN650 (26\")"
+    },
+    {
+     "const": "700",
+     "title": "DN700 (28\")"
+    },
+    {
+     "const": "750",
+     "title": "DN750 (30\")"
+    },
+    {
+     "const": "800",
+     "title": "DN800 (32\")"
+    },
+    {
+     "const": "850",
+     "title": "DN850 (34\")"
+    },
+    {
+     "const": "900",
+     "title": "DN900 (36\")"
+    },
+    {
+     "const": "950",
+     "title": "DN950 (38\")"
+    },
+    {
+     "const": "1000",
+     "title": "DN1000 (40\")"
+    },
+    {
+     "const": "1050",
+     "title": "DN1050 (42\")"
+    },
+    {
+     "const": "1100",
+     "title": "DN1100 (44\")"
+    },
+    {
+     "const": "1150",
+     "title": "DN1150 (46\")"
+    },
+    {
+     "const": "1200",
+     "title": "DN1200 (48\")"
+    }
+   ],
+   "default": "50"
+  },
+  "schedule_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "SPP",
+     "title": "SPP (KS D 3507 Carbon Steel Pipe)"
+    },
+    {
+     "const": "40",
+     "title": "SPPS SCH 40 (KS D 3562 Pressure Pipe)"
+    },
+    {
+     "const": "80",
+     "title": "SPPS SCH 80 (KS D 3562 Pressure Pipe)"
+    }
+   ],
+   "default": "SPP"
+  },
+  "schedule_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "40",
+     "title": "SCH 40"
+    },
+    {
+     "const": "80",
+     "title": "SCH 80"
+    },
+    {
+     "const": "STD",
+     "title": "STD (Standard)"
+    },
+    {
+     "const": "XS",
+     "title": "XS (Extra Strong)"
+    },
+    {
+     "const": "5",
+     "title": "SCH 5"
+    },
+    {
+     "const": "10",
+     "title": "SCH 10"
+    },
+    {
+     "const": "20",
+     "title": "SCH 20"
+    },
+    {
+     "const": "30",
+     "title": "SCH 30"
+    },
+    {
+     "const": "60",
+     "title": "SCH 60"
+    },
+    {
+     "const": "100",
+     "title": "SCH 100"
+    },
+    {
+     "const": "120",
+     "title": "SCH 120"
+    },
+    {
+     "const": "140",
+     "title": "SCH 140"
+    },
+    {
+     "const": "160",
+     "title": "SCH 160"
+    },
+    {
+     "const": "XXS",
+     "title": "XXS (Double Extra Strong)"
+    }
+   ],
+   "default": "40"
+  },
+  "rating_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "10K",
+     "title": "KS 10K"
+    },
+    {
+     "const": "20K",
+     "title": "KS 20K"
+    }
+   ],
+   "default": "10K"
+  },
+  "rating_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "CL150",
+     "title": "ASME Class 150 (150#)"
+    },
+    {
+     "const": "CL300",
+     "title": "ASME Class 300 (300#)"
+    },
+    {
+     "const": "CL400",
+     "title": "ASME Class 400 (400#)"
+    },
+    {
+     "const": "CL600",
+     "title": "ASME Class 600 (600#)"
+    },
+    {
+     "const": "CL900",
+     "title": "ASME Class 900 (900#)"
+    },
+    {
+     "const": "CL1500",
+     "title": "ASME Class 1500 (1500#)"
+    },
+    {
+     "const": "CL2500",
+     "title": "ASME Class 2500 (2500#)"
+    }
+   ],
+   "default": "CL150"
+  },
+  "flange_ks_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "so",
+     "title": "Slip-On (KS 10K SOP / 20K SOH)",
+     "x-solidcraft-icon": "icons/flange_so.svg"
+    },
+    {
+     "const": "bl",
+     "title": "Blind (BL)",
+     "x-solidcraft-icon": "icons/flange_bl.svg"
+    }
+   ],
+   "default": "so"
+  },
+  "flange_asme_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "wn",
+     "title": "Weld Neck (WN)",
+     "x-solidcraft-icon": "icons/flange_wn.svg"
+    },
+    {
+     "const": "so",
+     "title": "Slip-On (SO)",
+     "x-solidcraft-icon": "icons/flange_so.svg"
+    },
+    {
+     "const": "bl",
+     "title": "Blind (BL)",
+     "x-solidcraft-icon": "icons/flange_bl.svg"
+    }
+   ],
+   "default": "so"
+  },
+  "facing_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "rf",
+     "title": "Raised Face (RF)",
+     "x-solidcraft-icon": "icons/facing_rf.svg"
+    },
+    {
+     "const": "ff",
+     "title": "Flat Face (FF)",
+     "x-solidcraft-icon": "icons/facing_ff.svg"
+    }
+   ],
+   "default": "rf"
+  },
+  "corner_elbow_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "lr",
+     "title": "Long Radius (1.5D Standard Elbow)",
+     "x-solidcraft-icon": "icons/elbow_lr.svg"
+    },
+    {
+     "const": "sr",
+     "title": "Short Radius (1.0D Short Elbow)",
+     "x-solidcraft-icon": "icons/elbow_sr.svg"
+    },
+    {
+     "const": "custom",
+     "title": "Custom Radius (R)"
+    },
+    {
+     "const": "none",
+     "title": "None (Keep Sharp Corner)"
+    }
+   ],
+   "default": "lr"
+  },
+  "corner_radius_opt": {
+   "type": "number",
+   "minimum": 1,
+   "maximum": 5000,
+   "default": 100
+  },
+  "part_source_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "library_first",
+     "title": "Family Library First (.sc + Piping_Library)"
+    },
+    {
+     "const": "parametric",
+     "title": "Parametric Direct (Piping_Library + Hide History)"
+    }
+   ],
+   "default": "library_first"
+  }
+ },
+ "runtime": {
+  "module": "piping.wasm",
+  "ribbon_groups": [
+   {
+    "label": "Piping & Steel",
+    "icon": "icons/piping.svg",
+    "entries": [
+     "route-pipe",
+     "attach-flange",
+     "insert-valve",
+     "make"
+    ]
+   }
+  ],
+  "entries": [
+   {
+    "name": "route-pipe",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS/ASME Pipe Routing"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS/ASME Pipe Routing"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "Route Pipe (Path, Elbow, Tee, Reducer)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Select Path Curves (Click sketch lines in viewport)",
+       "x-solidcraft-section": "1. Path & Pipe Size"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "default": "ks"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (DN / NPS)",
+       "default": "50"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Pipe Type / Schedule",
+       "default": "SPP",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule (B36.10)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "separate_bodies": {
+       "type": "boolean",
+       "title": "Separate Component Bodies (SolidWorks Style)",
+       "default": true
+      },
+      "auto_elbow": {
+       "type": "boolean",
+       "title": "Apply Corner Elbows (R)",
+       "default": false,
+       "x-solidcraft-section": "2. Corner Elbows (R)"
+      },
+      "elbow_apply_mode": {
+       "type": "string",
+       "title": "Elbow Application Mode",
+       "x-solidcraft-visible-when": {
+        "field": "auto_elbow",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "uniform",
+         "title": "Uniform Standard on All Corners"
+        },
+        {
+         "const": "per_corner",
+         "title": "Per-Corner Settings (Corners 1-6)"
+        }
+       ],
+       "default": "uniform"
+      },
+      "close_loop_elbow": {
+       "type": "boolean",
+       "title": "Apply Elbow on Closing Loop Corner",
+       "x-solidcraft-visible-when": {
+        "field": "auto_elbow",
+        "eq": true
+       },
+       "default": false
+      },
+      "pipe_elbow_radius": {
+       "type": "string",
+       "title": "Elbow Bend Radius",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "uniform"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "Long Radius (1.5D Standard)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "Short Radius (1.0D Short)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr"
+      },
+      "corner_1_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 1 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_1_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 1 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_1_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_2_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 2 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_2_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 2 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_2_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_3_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 3 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_3_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 3 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_3_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_4_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 4 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_4_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 4 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_4_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_5_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 5 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_5_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 5 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_5_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_6_elbow": {
+       "$ref": "#/$defs/corner_elbow_opt",
+       "title": "Corner 6 Elbow",
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         }
+        ]
+       }
+      },
+      "corner_6_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner 6 Radius R (mm)",
+       "default": 100,
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_6_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "add_branch_tee": {
+       "type": "boolean",
+       "title": "Add Tee Branch",
+       "default": false,
+       "x-solidcraft-section": "3. Branch (Tee) & Reducer"
+      },
+      "branch_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Select Tee Branch Curve",
+       "x-solidcraft-visible-when": {
+        "field": "add_branch_tee",
+        "eq": true
+       }
+      },
+      "branch_dn": {
+       "type": "string",
+       "title": "Branch Size (Equal / Reducing Tee)",
+       "x-solidcraft-visible-when": {
+        "field": "add_branch_tee",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "same",
+         "title": "Same as Run (Equal Tee)"
+        },
+        {
+         "const": "6",
+         "title": "DN6 (1/8\")"
+        },
+        {
+         "const": "8",
+         "title": "DN8 (1/4\")"
+        },
+        {
+         "const": "10",
+         "title": "DN10 (3/8\")"
+        },
+        {
+         "const": "15",
+         "title": "15A / DN15 (1/2\")"
+        },
+        {
+         "const": "20",
+         "title": "20A / DN20 (3/4\")"
+        },
+        {
+         "const": "25",
+         "title": "25A / DN25 (1\")"
+        },
+        {
+         "const": "32",
+         "title": "32A / DN32 (1-1/4\")"
+        },
+        {
+         "const": "40",
+         "title": "40A / DN40 (1-1/2\")"
+        },
+        {
+         "const": "50",
+         "title": "50A / DN50 (2\")"
+        },
+        {
+         "const": "65",
+         "title": "65A / DN65 (2-1/2\")"
+        },
+        {
+         "const": "80",
+         "title": "80A / DN80 (3\")"
+        },
+        {
+         "const": "90",
+         "title": "90A / DN90 (3-1/2\")"
+        },
+        {
+         "const": "100",
+         "title": "100A / DN100 (4\")"
+        },
+        {
+         "const": "125",
+         "title": "125A / DN125 (5\")"
+        },
+        {
+         "const": "150",
+         "title": "150A / DN150 (6\")"
+        },
+        {
+         "const": "200",
+         "title": "200A / DN200 (8\")"
+        },
+        {
+         "const": "250",
+         "title": "250A / DN250 (10\")"
+        },
+        {
+         "const": "300",
+         "title": "300A / DN300 (12\")"
+        },
+        {
+         "const": "350",
+         "title": "350A / DN350 (14\")"
+        },
+        {
+         "const": "400",
+         "title": "400A / DN400 (16\")"
+        },
+        {
+         "const": "450",
+         "title": "450A / DN450 (18\")"
+        },
+        {
+         "const": "500",
+         "title": "500A / DN500 (20\")"
+        },
+        {
+         "const": "550",
+         "title": "550A / DN550 (22\")"
+        },
+        {
+         "const": "600",
+         "title": "600A / DN600 (24\")"
+        },
+        {
+         "const": "650",
+         "title": "DN650 (26\")"
+        },
+        {
+         "const": "700",
+         "title": "DN700 (28\")"
+        },
+        {
+         "const": "750",
+         "title": "DN750 (30\")"
+        },
+        {
+         "const": "800",
+         "title": "DN800 (32\")"
+        },
+        {
+         "const": "850",
+         "title": "DN850 (34\")"
+        },
+        {
+         "const": "900",
+         "title": "DN900 (36\")"
+        },
+        {
+         "const": "950",
+         "title": "DN950 (38\")"
+        },
+        {
+         "const": "1000",
+         "title": "DN1000 (40\")"
+        },
+        {
+         "const": "1050",
+         "title": "DN1050 (42\")"
+        },
+        {
+         "const": "1100",
+         "title": "DN1100 (44\")"
+        },
+        {
+         "const": "1150",
+         "title": "DN1150 (46\")"
+        },
+        {
+         "const": "1200",
+         "title": "DN1200 (48\")"
+        }
+       ],
+       "default": "same"
+      },
+      "branch_end_flange": {
+       "type": "boolean",
+       "title": "Add Branch End Flange",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_branch_tee",
+          "eq": true
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": false
+      },
+      "add_reducer": {
+       "type": "boolean",
+       "title": "Add Inline Reducer Connection",
+       "default": false
+      },
+      "reducer_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Select Reducer Downstream Curve",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       }
+      },
+      "reducer_dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Reducer Outlet Size (DN)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       }
+      },
+      "reducer_position": {
+       "type": "string",
+       "title": "Reducer Placement",
+       "x-solidcraft-visible-when": {
+        "field": "add_reducer",
+        "eq": true
+       },
+       "oneOf": [
+        {
+         "const": "center",
+         "title": "Center on Junction Point"
+        },
+        {
+         "const": "front",
+         "title": "Front Face at Junction (Inlet)"
+        },
+        {
+         "const": "back",
+         "title": "Back Face at Junction (Outlet)"
+        }
+       ],
+       "default": "center"
+      },
+      "reducer_end_flange": {
+       "type": "boolean",
+       "title": "Add Reducer End Flange",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_reducer",
+          "eq": true
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": false
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "Add End Flanges",
+       "default": false,
+       "x-solidcraft-section": "4. End Flanges & Gasket"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Pressure Rating",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Pressure Rating",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "End Gasket / Weld Gap (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 20,
+       "default": 0
+      },
+      "start_flange_enabled": {
+       "type": "boolean",
+       "title": "Add Start Flange",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "default": true
+      },
+      "start_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "Start KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "start_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "Start ASME Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "start_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Start Flange Facing",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "end_flange_enabled": {
+       "type": "boolean",
+       "title": "Add End Flanges",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       },
+       "default": true
+      },
+      "end_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "End KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "end_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "End ASME Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "end_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "End Flange Facing",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source",
+       "description": "Places .sc Family Table parts inside Piping_Library to keep the timeline clean, or falls back to hidden-history subassembly components."
+      }
+     },
+     "x-solidcraft-icon": "icons/route_pipe.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "attach-flange",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS/ASME Attach Flange"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS/ASME Attach Flange"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "Attach Flange on Path (End / Mating Pair)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Select Target Path Curve (Click in viewport)",
+       "x-solidcraft-section": "1. Path & Attachment Position"
+      },
+      "attach_position": {
+       "type": "string",
+       "title": "Flange Placement Position",
+       "oneOf": [
+        {
+         "const": "end",
+         "title": "Curve End (t=1.0)"
+        },
+        {
+         "const": "start",
+         "title": "Curve Start (t=0.0)"
+        },
+        {
+         "const": "both",
+         "title": "Both Ends"
+        },
+        {
+         "const": "mid",
+         "title": "Curve Midpoint (t=0.5)"
+        },
+        {
+         "const": "custom_t",
+         "title": "Custom Ratio Position (0-1)"
+        }
+       ],
+       "default": "end"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "Path Ratio (0.0=Start ~ 1.0=End)",
+       "x-solidcraft-visible-when": {
+        "field": "attach_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "flange_offset": {
+       "type": "number",
+       "title": "Axial Offset (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0
+      },
+      "flip_direction": {
+       "type": "boolean",
+       "title": "Flip Flange Direction",
+       "default": false
+      },
+      "pair_mating_flange": {
+       "type": "boolean",
+       "title": "Mating Flange Pair (with Gasket Gap)",
+       "default": false
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "Gasket Gap (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "pair_mating_flange",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 20,
+       "default": 3
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "default": "ks",
+       "x-solidcraft-section": "2. Flange Spec & Type"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (DN)",
+       "default": "50"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Pressure Rating",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Pressure Rating",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME Flange Type",
+       "default": "wn",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Facing Type",
+       "default": "rf"
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source",
+       "description": "Places .sc Family Table parts inside Piping_Library to keep the timeline clean, or falls back to hidden-history subassembly components."
+      }
+     },
+     "x-solidcraft-icon": "icons/attach_flange.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "insert-valve",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS/ASME Insert Valve"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS/ASME Insert Valve"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "Insert Valve (Gate, Ball, Globe, Check, Butterfly)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Select Path Curve for Valve (Click in viewport)",
+       "x-solidcraft-section": "1. Valve Type & Position"
+      },
+      "valve_type": {
+       "type": "string",
+       "title": "Valve Type (ASME B16.10 / KS B 2350)",
+       "oneOf": [
+        {
+         "const": "gate",
+         "title": "Gate Valve",
+         "x-solidcraft-icon": "icons/valve_gate.svg"
+        },
+        {
+         "const": "ball",
+         "title": "Ball Valve",
+         "x-solidcraft-icon": "icons/valve_ball.svg"
+        },
+        {
+         "const": "globe",
+         "title": "Globe Valve",
+         "x-solidcraft-icon": "icons/valve_globe.svg"
+        },
+        {
+         "const": "check",
+         "title": "Swing Check Valve",
+         "x-solidcraft-icon": "icons/valve_check.svg"
+        },
+        {
+         "const": "butterfly",
+         "title": "Wafer Butterfly Valve",
+         "x-solidcraft-icon": "icons/valve_butterfly.svg"
+        }
+       ],
+       "default": "gate"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "default": "ks",
+       "x-solidcraft-section": "2. Standard & Mating Flanges"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (DN)",
+       "default": "50"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Pressure Rating",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Pressure Rating",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "valve_position": {
+       "type": "string",
+       "title": "Valve Placement Position",
+       "oneOf": [
+        {
+         "const": "mid",
+         "title": "Curve Center (t=0.5)"
+        },
+        {
+         "const": "start",
+         "title": "Curve Start (t=0.0)"
+        },
+        {
+         "const": "end",
+         "title": "Curve End (t=1.0)"
+        },
+        {
+         "const": "custom_t",
+         "title": "Custom Ratio Position (0-1)"
+        }
+       ],
+       "default": "mid"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "Path Ratio (0.0~1.0)",
+       "x-solidcraft-visible-when": {
+        "field": "valve_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "valve_offset": {
+       "type": "number",
+       "title": "Axial Offset (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0
+      },
+      "include_mating_flanges": {
+       "type": "boolean",
+       "title": "Auto-Attach Mating Flanges (Separate Bodies)",
+       "default": true
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "Gasket Gap (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "include_mating_flanges",
+        "eq": true
+       },
+       "minimum": 0,
+       "maximum": 15,
+       "default": 2
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source",
+       "description": "Places .sc Family Table parts inside Piping_Library to keep the timeline clean, or falls back to hidden-history subassembly components."
+      }
+     },
+     "x-solidcraft-icon": "icons/insert_valve.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "make",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "KS/ASME Pipes, Fittings & Steel"
+     },
+     {
+      "kind": "ribbon",
+      "name": "KS/ASME Pipes, Fittings & Steel"
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "Standalone Parts (Origin Pipe, Fitting, Flange, Steel)",
+     "x-solidcraft-field-order": "declared",
+     "properties": {
+      "category": {
+       "type": "string",
+       "title": "Component Category",
+       "oneOf": [
+        {
+         "const": "pipe",
+         "title": "Pipe (Straight)",
+         "x-solidcraft-icon": "icons/pipe.svg"
+        },
+        {
+         "const": "fitting",
+         "title": "Pipe Fittings (90°/45° Elbow, Tee, Reducer)",
+         "x-solidcraft-icon": "icons/fitting.svg"
+        },
+        {
+         "const": "flange",
+         "title": "Standard Flanges (WN / SO / BL)",
+         "x-solidcraft-icon": "icons/flange.svg"
+        },
+        {
+         "const": "steel",
+         "title": "Structural Steel (H-Beam, Channel, Angle, IPE, SHS)",
+         "x-solidcraft-icon": "icons/steel.svg"
+        }
+       ],
+       "default": "pipe",
+       "x-solidcraft-section": "1. Component Category"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "default": "ks",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "in": [
+         "pipe",
+         "fitting",
+         "flange"
+        ]
+       },
+       "x-solidcraft-section": "2. Standard & Pipe Size"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (DN / NPS)",
+       "default": "50",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "in": [
+         "pipe",
+         "fitting",
+         "flange"
+        ]
+       }
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Pipe Type / Schedule",
+       "default": "SPP",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "in": [
+           "pipe",
+           "fitting"
+          ]
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule (B36.10)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "in": [
+           "pipe",
+           "fitting"
+          ]
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "pipe_length": {
+       "type": "number",
+       "title": "Pipe Length (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "pipe"
+       },
+       "minimum": 1,
+       "maximum": 12000,
+       "default": 1000
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "Add End Flanges",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "pipe"
+       },
+       "default": false,
+       "x-solidcraft-section": "3. End Flanges (Pipe)"
+      },
+      "start_flange_enabled": {
+       "type": "boolean",
+       "title": "Add Start Flange (Z=0)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": true
+      },
+      "start_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "Start KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "start_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "Start ASME Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "start_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Start Flange Facing",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "start_flange_offset": {
+       "type": "number",
+       "title": "Start Offset (mm, Linked to Total Length)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "start_flange_enabled",
+          "eq": true
+         }
+        ]
+       },
+       "minimum": -12000,
+       "maximum": 12000,
+       "default": 0
+      },
+      "end_flange_enabled": {
+       "type": "boolean",
+       "title": "Add End Flange (Z=L)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         }
+        ]
+       },
+       "default": true
+      },
+      "end_flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "End KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "end_flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "End ASME Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "end_flange_facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "End Flange Facing",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       }
+      },
+      "end_flange_offset": {
+       "type": "number",
+       "title": "End Offset (mm, Linked to Total Length)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "pipe"
+         },
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "end_flange_enabled",
+          "eq": true
+         }
+        ]
+       },
+       "minimum": -12000,
+       "maximum": 12000,
+       "default": 0
+      },
+      "fitting_type": {
+       "type": "string",
+       "title": "Fitting Type",
+       "x-solidcraft-section": "4. Fitting Options",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "fitting"
+       },
+       "oneOf": [
+        {
+         "const": "elbow90",
+         "title": "90° Elbow",
+         "x-solidcraft-icon": "icons/elbow90.svg"
+        },
+        {
+         "const": "elbow45",
+         "title": "45° Elbow",
+         "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "tee",
+         "title": "Equal Tee",
+         "x-solidcraft-icon": "icons/tee.svg"
+        },
+        {
+         "const": "reducer_con",
+         "title": "Concentric Reducer",
+         "x-solidcraft-icon": "icons/reducer.svg"
+        }
+       ],
+       "default": "elbow90"
+      },
+      "elbow_radius": {
+       "type": "string",
+       "title": "Elbow Bend Radius",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "elbow90"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "Long Radius (1.5D)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "Short Radius (1.0D, DN25+)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr"
+      },
+      "reducer_dn2": {
+       "type": "string",
+       "title": "Small End Size (DN2 < Main DN)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "reducer_con"
+         }
+        ]
+       },
+       "oneOf": [
+        {
+         "const": "15",
+         "title": "15A / DN15 (1/2\")"
+        },
+        {
+         "const": "20",
+         "title": "20A / DN20 (3/4\")"
+        },
+        {
+         "const": "25",
+         "title": "25A / DN25 (1\")"
+        },
+        {
+         "const": "32",
+         "title": "32A / DN32 (1-1/4\")"
+        },
+        {
+         "const": "40",
+         "title": "40A / DN40 (1-1/2\")"
+        },
+        {
+         "const": "50",
+         "title": "50A / DN50 (2\")"
+        },
+        {
+         "const": "65",
+         "title": "65A / DN65 (2-1/2\")"
+        },
+        {
+         "const": "80",
+         "title": "80A / DN80 (3\")"
+        },
+        {
+         "const": "90",
+         "title": "90A / DN90 (3-1/2\")"
+        },
+        {
+         "const": "100",
+         "title": "100A / DN100 (4\")"
+        },
+        {
+         "const": "125",
+         "title": "125A / DN125 (5\")"
+        },
+        {
+         "const": "150",
+         "title": "150A / DN150 (6\")"
+        },
+        {
+         "const": "200",
+         "title": "200A / DN200 (8\")"
+        },
+        {
+         "const": "250",
+         "title": "250A / DN250 (10\")"
+        },
+        {
+         "const": "300",
+         "title": "300A / DN300 (12\")"
+        },
+        {
+         "const": "350",
+         "title": "350A / DN350 (14\")"
+        },
+        {
+         "const": "400",
+         "title": "400A / DN400 (16\")"
+        },
+        {
+         "const": "450",
+         "title": "450A / DN450 (18\")"
+        },
+        {
+         "const": "500",
+         "title": "500A / DN500 (20\")"
+        },
+        {
+         "const": "550",
+         "title": "550A / DN550 (22\")"
+        }
+       ],
+       "default": "40"
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Pressure Rating (KS B 1503)",
+       "default": "10K",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         }
+        ]
+       },
+       "x-solidcraft-section": "5. Flange Options"
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Pressure Rating (B16.5)",
+       "default": "CL150",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         }
+        ]
+       },
+       "x-solidcraft-section": "5. Flange Options"
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS Flange Type",
+       "default": "so",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "ks"
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME Flange Type",
+       "default": "wn",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "flange"
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           },
+           {
+            "field": "standard",
+            "eq": "asme"
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Facing Type",
+       "default": "rf",
+       "x-solidcraft-visible-when": {
+        "any": [
+         {
+          "field": "category",
+          "eq": "flange"
+         },
+         {
+          "all": [
+           {
+            "field": "category",
+            "eq": "pipe"
+           },
+           {
+            "field": "add_end_flange",
+            "eq": true
+           }
+          ]
+         }
+        ]
+       }
+      },
+      "steel_type": {
+       "type": "string",
+       "title": "Steel Section Type",
+       "x-solidcraft-section": "6. Structural Steel Options",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       },
+       "oneOf": [
+        {
+         "const": "hbeam",
+         "title": "KS H-Beam (KS D 3502)",
+         "x-solidcraft-icon": "icons/hbeam.svg"
+        },
+        {
+         "const": "channel",
+         "title": "KS Channel (KS D 3502)",
+         "x-solidcraft-icon": "icons/channel.svg"
+        },
+        {
+         "const": "angle",
+         "title": "Equal Angle (L-Section)",
+         "x-solidcraft-icon": "icons/angle.svg"
+        },
+        {
+         "const": "ipe",
+         "title": "I-Section (IPE)",
+         "x-solidcraft-icon": "icons/ipe.svg"
+        },
+        {
+         "const": "shs",
+         "title": "Square Hollow Section (SHS)",
+         "x-solidcraft-icon": "icons/shs.svg"
+        }
+       ],
+       "default": "hbeam"
+      },
+      "hbeam_size": {
+       "type": "string",
+       "title": "KS H-Beam Size (HxBxt1xt2 mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "hbeam"
+         }
+        ]
+       },
+       "enum": [
+        "100x100x6x8",
+        "125x125x6.5x9",
+        "150x75x5x7",
+        "150x150x7x10",
+        "175x175x7.5x11",
+        "200x100x5.5x8",
+        "200x200x8x12",
+        "250x125x6x9",
+        "250x250x9x14",
+        "300x150x6.5x9",
+        "300x300x10x15",
+        "350x175x7x11",
+        "350x350x12x19",
+        "400x200x8x13",
+        "400x400x13x21",
+        "450x200x9x14",
+        "500x200x10x16",
+        "600x200x11x17"
+       ],
+       "default": "200x200x8x12"
+      },
+      "channel_size": {
+       "type": "string",
+       "title": "KS Channel Size (HxBxt1xt2 mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "channel"
+         }
+        ]
+       },
+       "enum": [
+        "75x40x5x7",
+        "100x50x5x7.5",
+        "125x65x6x8",
+        "150x75x6.5x10",
+        "150x75x9x12.5",
+        "180x75x7x10.5",
+        "200x80x7.5x11",
+        "200x90x8x13.5",
+        "250x90x9x13",
+        "250x90x11x14.5",
+        "300x90x9x13",
+        "300x90x10x15.5",
+        "380x100x10.5x16"
+       ],
+       "default": "150x75x6.5x10"
+      },
+      "angle_size": {
+       "type": "string",
+       "title": "Equal Angle Size (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "angle"
+         }
+        ]
+       },
+       "enum": [
+        "25x25x3",
+        "25x25x5",
+        "30x30x3",
+        "30x30x5",
+        "40x40x3",
+        "40x40x4",
+        "40x40x5",
+        "40x40x6",
+        "45x45x3",
+        "45x45x4",
+        "45x45x5",
+        "45x45x6",
+        "50x50x3",
+        "50x50x4",
+        "50x50x5",
+        "50x50x6",
+        "50x50x8"
+       ],
+       "default": "50x50x5"
+      },
+      "ipe_size": {
+       "type": "string",
+       "title": "IPE Section Size",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "ipe"
+         }
+        ]
+       },
+       "enum": [
+        "IPE-AA 100",
+        "IPE 100",
+        "IPE-AA 120",
+        "IPE 120",
+        "IPE-AA 140",
+        "IPE 140",
+        "IPE-AA 160",
+        "IPE 160",
+        "IPE-AA 180",
+        "IPE 180",
+        "IPE-AA 200",
+        "IPE 200"
+       ],
+       "default": "IPE 100"
+      },
+      "shs_size": {
+       "type": "string",
+       "title": "Square Tube Size (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "steel"
+         },
+         {
+          "field": "steel_type",
+          "eq": "shs"
+         }
+        ]
+       },
+       "enum": [
+        "25x25x2.0",
+        "25x25x2.5",
+        "25x25x3.0",
+        "32x32x2.5",
+        "32x32x3.0",
+        "38x38x2.0",
+        "38x38x3.0",
+        "38x38x3.5",
+        "50x50x2.5",
+        "50x50x3.0",
+        "50x50x3.5",
+        "50x50x4.0",
+        "50x50x4.5"
+       ],
+       "default": "50x50x3.0"
+      },
+      "steel_length": {
+       "type": "number",
+       "title": "Steel Length (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       },
+       "minimum": 1,
+       "maximum": 12000,
+       "default": 1000
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source",
+       "description": "Places .sc Family Table parts inside Piping_Library to keep the timeline clean, or falls back to hidden-history subassembly components."
+      }
+     },
+     "required": [
+      "category"
+     ],
+     "x-solidcraft-icon": "icons/piping.svg",
+     "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "refresh-bom",
+    "kind": "command",
+    "effect": "read",
+    "slots": [],
+    "input_schema": {
+     "type": "object",
+     "title": "Refresh Piping BOM",
+     "description": "Reads active design measurements and updates the Piping & Steel BOM panel.",
+     "properties": {}
+    }
+   }
+  ],
+  "commands": [
+   "solid.cylinder",
+   "solid.cone",
+   "solid.box",
+   "solid.revolve",
+   "sketch.create",
+   "sketch.circle.center",
+   "sketch.finish",
+   "solid.pipe",
+   "construct.plane.along_path",
+   "construct.plane.offset",
+   "solid.extrude",
+   "sketch.edit",
+   "sketch.fillet",
+   "solid.combine",
+   "component.list",
+   "component.create",
+   "component.activate",
+   "component.hide_history",
+   "component.insert_design",
+   "occurrence.copy",
+   "occurrence.align",
+   "plugin.preview",
+   "document.inspect",
+   "inspect.measure"
+  ],
+  "limits": {
+   "fuel": 50000000000,
+   "memory_mib": 128,
+   "deadline_ms": 30000
+  },
+  "permissions": {
+   "files": [
+    {
+     "name": "piping-lib",
+     "read": true,
+     "write": false
+    }
+   ],
+   "clock": false,
+   "command_groups": [
+    "file"
+   ]
+  },
+  "listeners": [
+   {
+    "entry": "refresh-bom",
+    "on": [
+     "design.changed"
+    ]
+   }
+  ],
+  "ui": {
+   "ui_version": 1,
+   "panels": [
+    {
+     "id": "piping-bom",
+     "title": "Piping & Steel BOM",
+     "zones": [
+      "right",
+      "bottom"
+     ],
+     "layout": {
+      "root": 0,
+      "nodes": [
+       {
+        "widget": {
+         "group": [
+          1,
+          2,
+          3,
+          4
+         ]
+        }
+       },
+       {
+        "widget": {
+         "toolbar": [
+          {
+           "label": "Refresh BOM",
+           "icon": null,
+           "entry": "refresh-bom"
+          }
+         ]
+        }
+       },
+       {
+        "widget": {
+         "text": "Live piping, fittings, flanges, valves & steel BOM summary"
+        }
+       },
+       {
+        "widget": {
+         "form": {
+          "bind": "/summary",
+          "fields": [
+           {
+            "key": "design_name",
+            "label": "Active Design",
+            "kind": "text",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_items",
+            "label": "Total Items",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_mass_kg",
+            "label": "Total Mass (kg)",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "total_volume_cm3",
+            "label": "Total Volume (cm³)",
+            "kind": "number",
+            "choices": [],
+            "on_change": null
+           }
+          ]
+         }
+        }
+       },
+       {
+        "widget": {
+         "table": {
+          "bind": "/bom",
+          "row_id": "id",
+          "columns": [
+           {
+            "key": "category",
+            "label": "Category",
+            "unit": null
+           },
+           {
+            "key": "name",
+            "label": "Part / Spec",
+            "unit": null
+           },
+           {
+            "key": "qty",
+            "label": "Qty",
+            "unit": null
+           },
+           {
+            "key": "dims",
+            "label": "Dimensions (mm)",
+            "unit": null
+           },
+           {
+            "key": "mass_kg",
+            "label": "Mass (kg)",
+            "unit": null
+           },
+           {
+            "key": "volume_cm3",
+            "label": "Volume (cm³)",
+            "unit": null
+           }
+          ],
+          "select": "single",
+          "on_select": null,
+          "on_edit": null
+         }
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "workspaces": []
+  }
+ }
+}

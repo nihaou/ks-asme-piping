@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Pipe Routing</title>
+  <path d="M10 50L10 24C10 18.5 14.5 14 20 14L44 14" fill="none" stroke="#b9ddf8" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 52L12 30C12 20.06 20.06 12 30 12L52 12L52 26L30 26C27.79 26 26 27.79 26 30L26 52Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 48L29 48L29 55L9 55Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48 9L55 9L55 29L48 29Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.5 52C22.5 53.93 20.93 55.5 19 55.5C17.07 55.5 15.5 53.93 15.5 52C15.5 50.07 17.07 48.5 19 48.5C20.93 48.5 22.5 50.07 22.5 52Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M55.5 19C55.5 20.93 53.93 22.5 52 22.5C50.07 22.5 48.5 20.93 48.5 19C48.5 17.07 50.07 15.5 52 15.5C53.93 15.5 55.5 17.07 55.5 19Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Pipe Flange</title>
+  <path d="M56 32C56 45.25 45.25 56 32 56C18.75 56 8 45.25 8 32C8 18.75 18.75 8 32 8C45.25 8 56 18.75 56 32Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M46.5 32C46.5 40.01 40.01 46.5 32 46.5C23.99 46.5 17.5 40.01 17.5 32C17.5 23.99 23.99 17.5 32 17.5C40.01 17.5 46.5 23.99 46.5 32Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M40.8 32C40.8 36.86 36.86 40.8 32 40.8C27.14 40.8 23.2 36.86 23.2 32C23.2 27.14 27.14 23.2 32 23.2C36.86 23.2 40.8 27.14 40.8 32Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53.7 32C53.7 33.38 52.58 34.5 51.2 34.5C49.82 34.5 48.7 33.38 48.7 32C48.7 30.62 49.82 29.5 51.2 29.5C52.58 29.5 53.7 30.62 53.7 32Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48.08 45.58C48.08 46.96 46.96 48.08 45.58 48.08C44.2 48.08 43.08 46.96 43.08 45.58C43.08 44.2 44.2 43.08 45.58 43.08C46.96 43.08 48.08 44.2 48.08 45.58Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.5 51.2C34.5 52.58 33.38 53.7 32 53.7C30.62 53.7 29.5 52.58 29.5 51.2C29.5 49.82 30.62 48.7 32 48.7C33.38 48.7 34.5 49.82 34.5 51.2Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.92 45.58C20.92 46.96 19.8 48.08 18.42 48.08C17.04 48.08 15.92 46.96 15.92 45.58C15.92 44.2 17.04 43.08 18.42 43.08C19.8 43.08 20.92 44.2 20.92 45.58Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M15.3 32C15.3 33.38 14.18 34.5 12.8 34.5C11.42 34.5 10.3 33.38 10.3 32C10.3 30.62 11.42 29.5 12.8 29.5C14.18 29.5 15.3 30.62 15.3 32Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.92 18.42C20.92 19.8 19.8 20.92 18.42 20.92C17.04 20.92 15.92 19.8 15.92 18.42C15.92 17.04 17.04 15.92 18.42 15.92C19.8 15.92 20.92 17.04 20.92 18.42Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.5 12.8C34.5 14.18 33.38 15.3 32 15.3C30.62 15.3 29.5 14.18 29.5 12.8C29.5 11.42 30.62 10.3 32 10.3C33.38 10.3 34.5 11.42 34.5 12.8Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48.08 18.42C48.08 19.8 46.96 20.92 45.58 20.92C44.2 20.92 43.08 19.8 43.08 18.42C43.08 17.04 44.2 15.92 45.58 15.92C46.96 15.92 48.08 17.04 48.08 18.42Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

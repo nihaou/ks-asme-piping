@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Attach Flange on Path</title>
+  <path d="M8 23L32 23L32 41L8 41Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 10L44 10L44 54L32 54Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44 18L52 18L52 46L44 46Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48 32L58 32" fill="none" stroke="#34465b" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53 27L58 32L53 37" fill="none" stroke="#34465b" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

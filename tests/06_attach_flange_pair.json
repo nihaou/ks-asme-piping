@@ -1,0 +1,24 @@
+{
+  "entry": "attach-flange",
+  "description": "Attach mating pair of KS 10K DN50 SO-RF flanges at sketch start",
+  "design": "fixtures/pipe_path.sc",
+  "params": {
+    "path_selection": [{"sketch": "PipePathSk", "curve": "l1"}],
+    "standard": "ks",
+    "dn": "50",
+    "attach_position": "start",
+    "pair_mating_flange": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "attach-flange"
+      }
+    },
+    "model": {
+      "body_count": 2
+    }
+  }
+}

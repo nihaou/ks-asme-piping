@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Globe Valve</title>
+  <path d="M10 16L17 16L17 48L10 48Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 16L54 16L54 48L47 48Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 34C47 41.18 40.28 47 32 47C23.72 47 17 41.18 17 34C17 26.82 23.72 21 32 21C40.28 21 47 26.82 47 34Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27 18L37 18L37 26L27 26Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 18L32 10" fill="none" stroke="#34465b" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M21 7L43 7L43 12L21 12Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

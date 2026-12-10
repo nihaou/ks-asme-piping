@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+  <path d="M5 19V11a6 6 0 0 1 6-6h8"/>
+  <path d="M11 19v-8h8"/>
+  <line x1="5" y1="19" x2="11" y2="19"/>
+  <line x1="19" y1="5" x2="19" y2="11"/>
+</svg>

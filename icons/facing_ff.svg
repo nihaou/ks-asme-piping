@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Flat Face FF</title>
+  <path d="M20 8L38 8L38 56L20 56Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20 24L38 24L38 40L20 40Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M38 8L38 56" fill="none" stroke="#b9ddf8" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

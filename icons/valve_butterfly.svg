@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Butterfly Valve</title>
+  <path d="M49 36C49 45.39 41.39 53 32 53C22.61 53 15 45.39 15 36C15 26.61 22.61 19 32 19C41.39 19 49 26.61 49 36Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42 36C42 41.52 37.52 46 32 46C26.48 46 22 41.52 22 36C22 30.48 26.48 26 32 26C37.52 26 42 30.48 42 36Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25 43L39 29" fill="none" stroke="#34465b" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 19L32 10L48 10" fill="none" stroke="#34465b" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M33 7L49 7L49 12L33 12Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

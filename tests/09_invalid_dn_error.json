@@ -1,0 +1,12 @@
+{
+  "entry": "make",
+  "description": "Invalid DN input fails safely with invalid_input error",
+  "params": {
+    "category": "flange",
+    "standard": "ks",
+    "dn": "9999"
+  },
+  "expect": {
+    "error": "invalid_input"
+  }
+}

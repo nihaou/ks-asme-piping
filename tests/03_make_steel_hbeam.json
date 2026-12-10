@@ -1,0 +1,24 @@
+{
+  "entry": "make",
+  "description": "KS H-Beam 200x200x8x12 L1000 structural steel",
+  "params": {
+    "category": "steel",
+    "steel_type": "hbeam",
+    "hbeam_size": "200x200x8x12",
+    "steel_length": 1000,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "weight_kg_m": 49.9,
+        "weight_kg": 49.9
+      }
+    },
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.001
+  }
+}
