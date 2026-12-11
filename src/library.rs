@@ -1,12 +1,15 @@
-//! SolidCraft KS·ASME 배관·형강 라이브러리 & 서브어셈블리 관리 모듈 (v0.6.0)
+//! SolidCraft KS·ASME 배관·형강 라이브러리 & 서브어셈블리 관리 모듈 (v0.2.0)
 //!
-//! 1차 경로 (`LibraryFirst`): `grant:piping-lib/...` 패밀리 테이블 `.sc` 파일을
-//! `Piping_Library` 서브어셈블리 아래 `component.insert_design` (`reuse: true`) 및
-//! `occurrence.copy`로 배치해 타임라인/트리를 1개의 서브어셈블리 노드로 정리한다.
+//! 1차 경로 (`LibraryFirst`): `piping-lib/library_index.json`을 `files.read_file`로 사전 확인한 뒤
+//! `grant:piping-lib/...` 패밀리 테이블 `.sc` 파일을 `Piping_Library` 서브어셈블리 아래
+//! `component.insert_design` (`reuse: true`) 및 `occurrence.copy`로 배치합니다.
 //!
 //! 2차 폴백 (`Parametric` 또는 권한 미허용/프리뷰/파일 누락):
 //! `Piping_Library` 서브어셈블리 안에 개별 컴포넌트를 생성하고 `component.hide_history`로
-//! 내부 스케치·돌출 피처를 숨겨 트리 점유를 최소화한다.
+//! 내부 스케치·돌출 피처를 숨겨 트리 점유를 최소화합니다.
+//!
+//! 모든 생성 컴포넌트에는 SolidCraft v0.61.0 도면 Parts List(`assembly.bom`) 및 표제란용
+//! `part_number`, `description`, `properties`를 `component.metadata.set`으로 자동 기록합니다.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -56,6 +59,8 @@ pub struct PipingLibraryContext {
     pub mode: PartSourceMode,
     pub is_preview: bool,
     pub family_perm_denied: bool,
+    family_index_loaded: bool,
+    family_index: Option<HashMap<String, HashSet<String>>>,
     failed_keys: HashSet<String>,
     subasm: Option<SubAsmRef>,
     placed_cache: HashMap<String, PlacedItem>,
@@ -68,6 +73,8 @@ impl PipingLibraryContext {
             mode,
             is_preview,
             family_perm_denied: false,
+            family_index_loaded: false,
+            family_index: None,
             failed_keys: HashSet::new(),
             subasm: None,
             placed_cache: HashMap::new(),
@@ -77,6 +84,47 @@ impl PipingLibraryContext {
 
     pub fn can_use_family(&self) -> bool {
         self.mode == PartSourceMode::LibraryFirst && !self.is_preview && !self.family_perm_denied
+    }
+
+    /// `piping-lib/library_index.json`을 `files.read_file`로 사전 확인해(파일 부재 시 트랜잭션 오염 없음)
+    /// 빈 `piping-lib` 폴더나 미생성 `.sc` 파일에 대해 `component.insert_design` 호출을 차단합니다.
+    fn ensure_family_index(&mut self) {
+        if self.family_index_loaded || self.family_perm_denied || self.is_preview {
+            return;
+        }
+        self.family_index_loaded = true;
+        match crate::craft::plugin::files::read_file("piping-lib", "library_index.json") {
+            Ok(bytes) => {
+                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+                    if let Some(files_obj) = val.get("files").and_then(|v| v.as_object()) {
+                        for (rel, rows_v) in files_obj {
+                            let mut row_set: HashSet<String> = HashSet::new();
+                            if let Some(arr) = rows_v.as_array() {
+                                for item in arr {
+                                    if let Some(s) = item.as_str() {
+                                        row_set.insert(s.to_string());
+                                    }
+                                }
+                            }
+                            map.insert(rel.clone(), row_set);
+                        }
+                    }
+                    self.family_index = Some(map);
+                } else {
+                    self.family_perm_denied = true;
+                }
+            }
+            Err(PluginError::InvalidInput(_)) => {
+                // `piping-lib`가 부여되었으나 아직 `generate_library.bat`를 실행하지 않아 비어 있음 (비오염 폴백)
+                self.family_perm_denied = true;
+                self.stats.permission_fallbacks += 1;
+            }
+            Err(_) => {
+                self.family_perm_denied = true;
+                self.stats.permission_fallbacks += 1;
+            }
+        }
     }
 
     pub fn ensure_subasm(&mut self) -> Result<SubAsmRef, PluginError> {
@@ -184,6 +232,24 @@ impl PipingLibraryContext {
             }
         }
 
+        self.ensure_family_index();
+        if !self.can_use_family() {
+            return Ok(None);
+        }
+        if let Some(ref idx) = self.family_index {
+            let ok_file = match idx.get(rel_path) {
+                Some(rows) => match config {
+                    Some(cfg) if cfg != "Default" => rows.contains(cfg),
+                    _ => true,
+                },
+                None => false,
+            };
+            if !ok_file {
+                self.failed_keys.insert(cache_key);
+                return Ok(None);
+            }
+        }
+
         let grant_path = format!("grant:piping-lib/{}", rel_path);
         let mut args = json!({
             "path": grant_path,
@@ -207,6 +273,7 @@ impl PipingLibraryContext {
                     self.failed_keys.insert(cache_key);
                     return Ok(None);
                 }
+                apply_piping_bom_metadata(comp_id, inst_name, Some(rel_path), config);
                 let item = PlacedItem {
                     comp_id,
                     path: vec![subasm.occ_id, occ_id],
@@ -272,6 +339,9 @@ impl PipingLibraryContext {
             .get("component")
             .and_then(|v| v.as_u64())
             .or_else(|| created.get("id").and_then(|v| v.as_u64()));
+        if let Some(cid) = comp_id {
+            apply_piping_bom_metadata(cid, name, None, None);
+        }
         self.stats.parametric_subcomps += 1;
         Ok(comp_id)
     }
@@ -284,6 +354,144 @@ impl PipingLibraryContext {
             let _ = run_cmd("component.activate", json!({ "component": 0 }));
         }
     }
+}
+
+/// 컴포넌트 이름·라이브러리 경로·구성을 바탕으로 SolidCraft v0.61.0 도면 Parts List(`assembly.bom`)용
+/// 표준 품번(`part_number`), 품명(`description`), 규격(`standard`), 분류(`category`)를 산출합니다.
+pub fn piping_bom_metadata(
+    name: &str,
+    rel_path: Option<&str>,
+    config: Option<&str>,
+) -> (String, String, &'static str, &'static str) {
+    // `[Sketch "..."]` 같은 내부 경로 태그는 품번·품명에서 깔끔하게 제거
+    let clean_base = if let Some(idx) = name.find('[') {
+        let before = name[..idx].trim();
+        let after = name[idx..]
+            .find(']')
+            .map(|e| name[idx + e + 1..].trim())
+            .unwrap_or("");
+        if after.is_empty() {
+            before.to_string()
+        } else {
+            format!("{before} {after}")
+        }
+    } else {
+        name.trim().to_string()
+    };
+    let low = format!(
+        "{} {} {}",
+        clean_base.to_ascii_lowercase(),
+        rel_path.unwrap_or("").to_ascii_lowercase(),
+        config.unwrap_or("").to_ascii_lowercase()
+    );
+    let tokens: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_tok = |t: &str| tokens.contains(&t);
+
+    let is_asme = has_tok("asme")
+        || low.contains("cl150")
+        || low.contains("cl300")
+        || low.contains("150#")
+        || low.contains("300#");
+
+    let is_ipe = low.contains("steel/ipe")
+        || has_tok("ipe")
+        || tokens.iter().any(|w| w.starts_with("ipe") && w.len() > 3 && w[3..].chars().all(|c| c.is_ascii_digit()));
+
+    let is_steel_prefix = clean_base.starts_with("H-")
+        || clean_base.starts_with("C-")
+        || clean_base.starts_with("[-")
+        || clean_base.starts_with("L-")
+        || clean_base.starts_with("SHS")
+        || clean_base.starts_with("RHS");
+    let (std_name, cat_name) = if low.contains("flange") || low.contains("flanges/") {
+        (
+            if is_asme { "ASME B16.5" } else { "KS B 1503" },
+            if cfg!(feature = "en") { "Flange" } else { "플랜지" },
+        )
+    } else if low.contains("valve")
+        || low.contains("valves/")
+        || has_tok("gate")
+        || has_tok("ball")
+        || has_tok("globe")
+        || has_tok("check")
+        || has_tok("butterfly")
+    {
+        (
+            if is_asme { "ASME B16.10" } else { "KS B 2350" },
+            if cfg!(feature = "en") { "Valve" } else { "밸브" },
+        )
+    } else if is_steel_prefix
+        || low.contains("hbeam")
+        || low.contains("channel")
+        || has_tok("angle")
+        || has_tok("shs")
+        || is_ipe
+        || low.contains("steel/")
+    {
+        (
+            if is_ipe { "EN 10034 (IPE)" } else { "KS D 3502 / D 3568" },
+            if cfg!(feature = "en") { "Structural Steel" } else { "구조용 형강" },
+        )
+    } else if low.contains("elbow")
+        || low.contains("fittings/")
+        || low.contains("reducer")
+        || has_tok("tee")
+    {
+        (
+            if is_asme { "ASME B16.9" } else { "KS B 1522" },
+            if cfg!(feature = "en") { "Fitting" } else { "피팅" },
+        )
+    } else {
+        (
+            if is_asme { "ASME B36.10" } else { "KS D 3507 (SPP)" },
+            if cfg!(feature = "en") { "Pipe" } else { "배관" },
+        )
+    };
+
+    let pn: String = clean_base
+        .split_whitespace()
+        .map(|part| {
+            part.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let pn = if pn.is_empty() {
+        config.unwrap_or("KS-ASME-PART").to_string()
+    } else {
+        pn
+    };
+    let desc = format!("{clean_base} ({std_name})");
+    (pn, desc, std_name, cat_name)
+}
+
+fn apply_piping_bom_metadata(
+    comp_id: u64,
+    name: &str,
+    rel_path: Option<&str>,
+    config: Option<&str>,
+) {
+    if comp_id == 0 {
+        return;
+    }
+    let (pn, desc, std_name, cat_name) = piping_bom_metadata(name, rel_path, config);
+    let _ = run_cmd(
+        "component.metadata.set",
+        json!({
+            "component": comp_id,
+            "part_number": pn,
+            "description": desc,
+            "properties": {
+                "standard": std_name,
+                "category": cat_name
+            }
+        }),
+    );
 }
 
 pub fn is_preview_mode() -> bool {
@@ -303,5 +511,31 @@ mod tests {
         assert_eq!(PartSourceMode::from_opt(Some("library_first")), PartSourceMode::LibraryFirst);
         assert_eq!(PartSourceMode::from_opt(Some("parametric")), PartSourceMode::Parametric);
         assert_eq!(PartSourceMode::from_opt(Some("PARAM")), PartSourceMode::Parametric);
+    }
+
+    #[test]
+    fn piping_bom_metadata_classification() {
+        let (pn, desc, std_s, _) = piping_bom_metadata("KS_10K_SO_RF_DN50", Some("flanges/ks_10k_so_rf.sc"), Some("DN50"));
+        assert_eq!(pn, "KS_10K_SO_RF_DN50");
+        assert!(desc.contains("KS B 1503"));
+        assert_eq!(std_s, "KS B 1503");
+
+        let (pn_f, desc_f, std_f, _) = piping_bom_metadata("Pipe KS DN50 SCHSPP [Sketch \"PipePathSk\"] FlangeEnd", None, None);
+        assert_eq!(pn_f, "Pipe-KS-DN50-SCHSPP-FlangeEnd");
+        assert_eq!(std_f, "KS B 1503");
+        assert!(desc_f.contains("KS B 1503"));
+
+        let (_, _, std_p, _) = piping_bom_metadata("Pipe KS DN50 SCHSPP", Some("pipes/pipe.sc"), Some("KS_DN50_SPP"));
+        assert_eq!(std_p, "KS D 3507 (SPP)");
+
+        let (_, desc2, std2, _) = piping_bom_metadata("ASME_Elbow90_LR_DN100", Some("fittings/elbow90_lr.sc"), Some("DN100"));
+        assert!(desc2.contains("ASME B16.9"));
+        assert_eq!(std2, "ASME B16.9");
+
+        let (_, _, std3, _) = piping_bom_metadata("H-200x200x8x12 L1000", None, None);
+        assert_eq!(std3, "KS D 3502 / D 3568");
+
+        let (_, _, std4, _) = piping_bom_metadata("IPE_200", Some("steel/ipe.sc"), Some("IPE200"));
+        assert_eq!(std4, "EN 10034 (IPE)");
     }
 }

@@ -740,16 +740,28 @@ def build_manifest(orig_pj: dict, lang: str) -> dict:
     }
 
     new_entries = []
+    mm_length_fields = {
+        "gasket_gap",
+        "flange_offset",
+        "valve_offset",
+        "pipe_length",
+        "start_flange_offset",
+        "end_flange_offset",
+        "steel_length",
+    }
     for ename in ["route-pipe", "attach-flange", "insert-valve", "make"]:
         eo = clone(orig_entries[ename])
         eo["slots"] = [
-            {"kind": "menu", "name": slot_titles[ename]},
-            {"kind": "ribbon", "name": slot_titles[ename]},
+            {"kind": "menu", "name": "Plugins", "label": slot_titles[ename]},
+            {"kind": "ribbon", "name": "Model", "label": slot_titles[ename], "model_group": False},
         ]
         eo["input_schema"]["x-solidcraft-icon"] = entry_icons[ename]
         eo["input_schema"]["x-solidcraft-field-order"] = "declared"
         eo["input_schema"]["x-solidcraft-sections"] = "collapsible"
         props = entry_props[ename]
+        for fk in mm_length_fields:
+            if fk in props and isinstance(props[fk], dict):
+                props[fk]["unit"] = "mm"
         props["part_source"] = clone(part_source_prop)
         eo["input_schema"]["properties"] = props
         new_entries.append(eo)
@@ -777,6 +789,7 @@ def build_manifest(orig_pj: dict, lang: str) -> dict:
         "component.activate",
         "component.hide_history",
         "component.insert_design",
+        "component.metadata.set",
         "occurrence.copy",
         "occurrence.align",
         "plugin.preview",
@@ -891,8 +904,8 @@ def build_manifest(orig_pj: dict, lang: str) -> dict:
     return {
         "id": orig_pj["id"],
         "name": orig_pj["name"],
-        "version": "0.1.0",
-        "min_host_version": "0.55.0",
+        "version": "0.2.0",
+        "min_host_version": "0.61.0",
         "updates": {"github": "nihaou/ks-asme-piping"},
         "description": orig_pj["description"],
         "capabilities": ["commands@0.2", "design@0.1", "ui@0.1"],
@@ -951,7 +964,7 @@ def main():
 
     ko_len = len(json.dumps(ko_new, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     en_len = len(json.dumps(en_new, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    print(f"Manifests updated (v0.1.0): KO={ko_len:,} B, EN={en_len:,} B (limit 65,536 B), parity OK!")
+    print(f"Manifests updated (v0.2.0): KO={ko_len:,} B, EN={en_len:,} B (limit 131,072 B), parity OK!")
 
 
 if __name__ == "__main__":

@@ -795,7 +795,7 @@ def main():
 
     total_rows = sum(len(r) for r in index_entries.values())
     print("==============================================================")
-    print(" KS/ASME Piping & Steel Family Table Generator v0.6.0")
+    print(" KS/ASME Piping & Steel Family Table Generator v0.2.0")
     print(f" Files: {len(jobs)} .sc family tables | Configurations: {total_rows} rows")
     if not args.dry_run:
         print(f" CLI  : {cli_path}")
@@ -822,7 +822,7 @@ def main():
         (out_root / "library_index.json").write_text(
             json.dumps(
                 {
-                    "generator_version": "0.6.0",
+                    "generator_version": "0.2.0",
                     "files": index_entries,
                     "total_configurations": total_rows,
                 },

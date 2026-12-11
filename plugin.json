@@ -1,8 +1,8 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.1.0",
- "min_host_version": "0.55.0",
+ "version": "0.2.0",
+ "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
@@ -434,11 +434,14 @@
     "slots": [
      {
       "kind": "menu",
-      "name": "KS·ASME 배관 라우팅"
+      "name": "Plugins",
+      "label": "KS·ASME 배관 라우팅"
      },
      {
       "kind": "ribbon",
-      "name": "KS·ASME 배관 라우팅"
+      "name": "Model",
+      "label": "KS·ASME 배관 라우팅",
+      "model_group": false
      }
     ],
     "input_schema": {
@@ -1076,7 +1079,8 @@
        },
        "minimum": 0,
        "maximum": 20,
-       "default": 0
+       "default": 0,
+       "unit": "mm"
       },
       "start_flange_enabled": {
        "type": "boolean",
@@ -1230,11 +1234,14 @@
     "slots": [
      {
       "kind": "menu",
-      "name": "KS·ASME 플랜지 부착"
+      "name": "Plugins",
+      "label": "KS·ASME 플랜지 부착"
      },
      {
       "kind": "ribbon",
-      "name": "KS·ASME 플랜지 부착"
+      "name": "Model",
+      "label": "KS·ASME 플랜지 부착",
+      "model_group": false
      }
     ],
     "input_schema": {
@@ -1290,7 +1297,8 @@
        "title": "축 방향 오프셋 (mm)",
        "minimum": -2000,
        "maximum": 2000,
-       "default": 0
+       "default": 0,
+       "unit": "mm"
       },
       "flip_direction": {
        "type": "boolean",
@@ -1311,7 +1319,8 @@
        },
        "minimum": 0,
        "maximum": 20,
-       "default": 3
+       "default": 3,
+       "unit": "mm"
       },
       "standard": {
        "$ref": "#/$defs/std_opt",
@@ -1381,11 +1390,14 @@
     "slots": [
      {
       "kind": "menu",
-      "name": "KS·ASME 밸브 삽입"
+      "name": "Plugins",
+      "label": "KS·ASME 밸브 삽입"
      },
      {
       "kind": "ribbon",
-      "name": "KS·ASME 밸브 삽입"
+      "name": "Model",
+      "label": "KS·ASME 밸브 삽입",
+      "model_group": false
      }
     ],
     "input_schema": {
@@ -1498,7 +1510,8 @@
        "title": "축 방향 오프셋 (mm)",
        "minimum": -2000,
        "maximum": 2000,
-       "default": 0
+       "default": 0,
+       "unit": "mm"
       },
       "include_mating_flanges": {
        "type": "boolean",
@@ -1514,7 +1527,8 @@
        },
        "minimum": 0,
        "maximum": 15,
-       "default": 2
+       "default": 2,
+       "unit": "mm"
       },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
@@ -1532,11 +1546,14 @@
     "slots": [
      {
       "kind": "menu",
-      "name": "KS·ASME 단품·피팅·형강"
+      "name": "Plugins",
+      "label": "KS·ASME 단품·피팅·형강"
      },
      {
       "kind": "ribbon",
-      "name": "KS·ASME 단품·피팅·형강"
+      "name": "Model",
+      "label": "KS·ASME 단품·피팅·형강",
+      "model_group": false
      }
     ],
     "input_schema": {
@@ -1648,7 +1665,8 @@
        },
        "minimum": 1,
        "maximum": 12000,
-       "default": 1000
+       "default": 1000,
+       "unit": "mm"
       },
       "add_end_flange": {
        "type": "boolean",
@@ -1769,7 +1787,8 @@
        },
        "minimum": -12000,
        "maximum": 12000,
-       "default": 0
+       "default": 0,
+       "unit": "mm"
       },
       "end_flange_enabled": {
        "type": "boolean",
@@ -1880,7 +1899,8 @@
        },
        "minimum": -12000,
        "maximum": 12000,
-       "default": 0
+       "default": 0,
+       "unit": "mm"
       },
       "fitting_type": {
        "type": "string",
@@ -2431,7 +2451,8 @@
        },
        "minimum": 1,
        "maximum": 12000,
-       "default": 1000
+       "default": 1000,
+       "unit": "mm"
       },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
@@ -2483,7 +2504,8 @@
    "occurrence.align",
    "plugin.preview",
    "document.inspect",
-   "inspect.measure"
+   "inspect.measure",
+   "component.metadata.set"
   ],
   "limits": {
    "fuel": 50000000000,
