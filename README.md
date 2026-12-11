@@ -57,3 +57,9 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
   solidcraft-cli plugin check ks-asme-piping-0.1.0.zip --json
   solidcraft-cli plugin test . --json --require-cases
   ```
+
+---
+
+## 라이선스
+
+[MIT License](LICENSE)

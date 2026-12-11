@@ -2,6 +2,8 @@
 name = "ks-asme-piping"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/nihaou/ks-asme-piping"
 description = "SolidCraft KS/ASME Pipe, Flange, and Structural Steel 3D Generator Plugin"
 
 [lib]
