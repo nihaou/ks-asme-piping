@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.5.1",
+ "version": "0.5.2",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -10,7 +10,8 @@
  "capabilities": [
   "commands@0.2",
   "design@0.1",
-  "ui@0.1"
+  "ui@0.1",
+  "dialog@0.1"
  ],
  "$defs": {
   "pick_path": {
@@ -410,7 +411,8 @@
      "title": "Parametric Direct (Piping_Library + Hide History)"
     }
    ],
-   "default": "library_first"
+   "default": "library_first",
+   "x-solidcraft-help": "https://github.com/nihaou/ks-asme-piping-lib/releases/latest"
   },
   "material_opt": {
    "type": "string",
@@ -1507,7 +1509,8 @@
      },
      "x-solidcraft-icon": "icons/attach_flange.svg",
      "x-solidcraft-sections": "collapsible"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "insert-valve",
@@ -1533,8 +1536,8 @@
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_target",
        "title": "Select Target (Existing Pipe Cylinder / Pipe End / 3D Edge / Sketch Curve)",
-       "x-solidcraft-section": "1. Valve Type, Mating Flanges & Cut",
-       "description": "Pick an existing pipe cylinder (auto-splits pipe), pipe end face/rim, 3D edge, or sketch curve."
+       "description": "Pick an existing pipe cylinder (auto-splits pipe), pipe end face/rim, 3D edge, or sketch curve.",
+       "x-solidcraft-section": "1. Valve Type, Position & Mating Flanges"
       },
       "valve_type": {
        "type": "string",
@@ -1567,6 +1570,56 @@
         }
        ],
        "default": "gate"
+      },
+      "valve_position": {
+       "type": "string",
+       "title": "Valve Placement Position",
+       "oneOf": [
+        {
+         "const": "auto",
+         "title": "Auto (Pipe Wall→Click / Path→Center)"
+        },
+        {
+         "const": "click",
+         "title": "Click Point (Pipe Cylinder)"
+        },
+        {
+         "const": "mid",
+         "title": "Segment Midpoint (t=0.5)"
+        },
+        {
+         "const": "start",
+         "title": "Start (t=0.0)"
+        },
+        {
+         "const": "end",
+         "title": "End (t=1.0)"
+        },
+        {
+         "const": "custom_t",
+         "title": "Custom Ratio Position (0-1)"
+        }
+       ],
+       "default": "auto"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "Path Ratio (0.0~1.0)",
+       "x-solidcraft-visible-when": {
+        "field": "valve_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "valve_offset": {
+       "type": "number",
+       "title": "Axial Offset (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0,
+       "unit": "mm"
       },
       "mating_flange_type": {
        "type": "string",
@@ -1653,7 +1706,7 @@
        "$ref": "#/$defs/std_opt",
        "title": "Standard",
        "default": "ks",
-       "x-solidcraft-section": "2. Standard, Placement & Material"
+       "x-solidcraft-section": "2. Standard, Material & Library"
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1678,56 +1731,6 @@
         "eq": "asme"
        }
       },
-      "valve_position": {
-       "type": "string",
-       "title": "Valve Placement Position",
-       "oneOf": [
-        {
-         "const": "auto",
-         "title": "Auto (Pipe Wall→Click / Path→Center)"
-        },
-        {
-         "const": "click",
-         "title": "Click Point (Pipe Cylinder)"
-        },
-        {
-         "const": "mid",
-         "title": "Segment Midpoint (t=0.5)"
-        },
-        {
-         "const": "start",
-         "title": "Start (t=0.0)"
-        },
-        {
-         "const": "end",
-         "title": "End (t=1.0)"
-        },
-        {
-         "const": "custom_t",
-         "title": "Custom Ratio Position (0-1)"
-        }
-       ],
-       "default": "auto"
-      },
-      "custom_t_ratio": {
-       "type": "number",
-       "title": "Path Ratio (0.0~1.0)",
-       "x-solidcraft-visible-when": {
-        "field": "valve_position",
-        "eq": "custom_t"
-       },
-       "minimum": 0.0,
-       "maximum": 1.0,
-       "default": 0.5
-      },
-      "valve_offset": {
-       "type": "number",
-       "title": "Axial Offset (mm)",
-       "minimum": -2000,
-       "maximum": 2000,
-       "default": 0,
-       "unit": "mm"
-      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "Physical Material & Appearance",
@@ -1741,7 +1744,8 @@
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
      "x-solidcraft-sections": "collapsible"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "extend-pipe",
@@ -3219,6 +3223,13 @@
             "key": "total_volume_cm3",
             "label": "Total Volume (cm³)",
             "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "library_status",
+            "label": "Library Status",
+            "kind": "text",
             "choices": [],
             "on_change": null
            }

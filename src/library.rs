@@ -15,9 +15,31 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+use crate::craft::plugin::log::{self, Level};
 use crate::{run_cmd, PluginError};
 
 pub const PIPING_SUBASM_NAME: &str = "Piping_Library";
+pub const MIN_LIBRARY_SCHEMA_VERSION: u64 = 2;
+pub const LIBRARY_DOWNLOAD_URL: &str = "https://github.com/nihaou/ks-asme-piping-lib/releases/latest";
+
+macro_rules! tr_lib {
+    ($ko:expr, $en:expr) => {{
+        if cfg!(feature = "en") {
+            $en
+        } else {
+            $ko
+        }
+    }};
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryStatus {
+    Unknown,
+    UpToDate(String),
+    Outdated(String),
+    MissingIndex,
+    ParametricOnly,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartSourceMode {
@@ -142,6 +164,7 @@ pub struct PipingLibraryContext {
     pub is_preview: bool,
     pub material: Option<MaterialPreset>,
     pub family_perm_denied: bool,
+    pub library_status: LibraryStatus,
     family_index_loaded: bool,
     family_index: Option<HashMap<String, HashSet<String>>>,
     family_valve_operators: bool,
@@ -154,11 +177,17 @@ pub struct PipingLibraryContext {
 
 impl PipingLibraryContext {
     pub fn new(mode: PartSourceMode, is_preview: bool, material: Option<MaterialPreset>) -> Self {
+        let initial_status = if mode == PartSourceMode::Parametric {
+            LibraryStatus::ParametricOnly
+        } else {
+            LibraryStatus::Unknown
+        };
         Self {
             mode,
             is_preview,
             material,
             family_perm_denied: false,
+            library_status: initial_status,
             family_index_loaded: false,
             family_index: None,
             family_valve_operators: false,
@@ -167,6 +196,28 @@ impl PipingLibraryContext {
             subasm: None,
             placed_cache: HashMap::new(),
             stats: LibraryStats::default(),
+        }
+    }
+
+    pub fn status_summary_text(&self) -> Option<String> {
+        match &self.library_status {
+            LibraryStatus::UpToDate(ver) => Some(tr_lib!(
+                format!("✓ 최신 .sc 라이브러리 (v{ver})"),
+                format!("✓ Up-to-date .sc library (v{ver})")
+            )),
+            LibraryStatus::Outdated(ver) => Some(tr_lib!(
+                format!("⚠ 구버전 라이브러리(v{ver}) — 최신 piping-lib 업데이트 필요 (파라메트릭 자동 폴백 중)"),
+                format!("⚠ Outdated library (v{ver}) — please update piping-lib (parametric fallback active)")
+            )),
+            LibraryStatus::MissingIndex => Some(tr_lib!(
+                "ℹ piping-lib 미생성 — 파라메트릭 모드로 동작 중 (최신 ZIP 다운로드 또는 generate_library.bat 실행)".to_string(),
+                "ℹ piping-lib not initialized — parametric mode active (download ZIP or run generate_library.bat)".to_string()
+            )),
+            LibraryStatus::ParametricOnly => Some(tr_lib!(
+                "파라메트릭 직접 생성 모드".to_string(),
+                "Parametric direct generation mode".to_string()
+            )),
+            LibraryStatus::Unknown => None,
         }
     }
 
@@ -261,7 +312,7 @@ impl PipingLibraryContext {
     }
 
     /// `piping-lib/library_index.json`을 `files.read_file`로 사전 확인해(파일 부재 시 트랜잭션 오염 없음)
-    /// 빈 `piping-lib` 폴더나 미생성 `.sc` 파일에 대해 `component.insert_design` 호출을 차단합니다.
+    /// 빈 `piping-lib` 폴더나 구버전 `.sc` 라이브러리에 대해 자동으로 경고하고 안전하게 파라메트릭으로 폴백합니다.
     fn ensure_family_index(&mut self) {
         if self.family_index_loaded || self.family_perm_denied || self.is_preview {
             return;
@@ -270,10 +321,41 @@ impl PipingLibraryContext {
         match crate::craft::plugin::files::read_file("piping-lib", "library_index.json") {
             Ok(bytes) => {
                 if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
-                    self.family_valve_operators = val
+                    let schema_ver = val
+                        .get("schema_version")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1);
+                    let gen_ver = val
+                        .get("generator_version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("0.4.x")
+                        .to_string();
+                    let has_ops = val
                         .get("valve_operators")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+
+                    // v0.5.0 이상(schema_version >= 2 또는 valve_operators: true)만 최신 호환 라이브러리로 인정
+                    if schema_ver < MIN_LIBRARY_SCHEMA_VERSION && !has_ops {
+                        self.library_status = LibraryStatus::Outdated(gen_ver.clone());
+                        self.family_perm_denied = true;
+                        self.stats.permission_fallbacks += 1;
+                        log::log(
+                            Level::Warn,
+                            &tr_lib!(
+                                format!(
+                                    "⚠ piping-lib 라이브러리가 구버전(v{gen_ver})이어서 이번 실행은 안전한 파라메트릭 모드로 자동 폴백했습니다. 최신 .sc 라이브러리는 {LIBRARY_DOWNLOAD_URL} 에서 ZIP을 내려받아 덮어쓰거나 generate_library.bat을 다시 실행해 주세요."
+                                ),
+                                format!(
+                                    "⚠ Outdated piping-lib (v{gen_ver}) detected — safely falling back to parametric mode. Download the latest .sc library ZIP at {LIBRARY_DOWNLOAD_URL} or re-run generate_library.bat."
+                                )
+                            ),
+                        );
+                        return;
+                    }
+
+                    self.family_valve_operators = has_ops;
+                    self.library_status = LibraryStatus::UpToDate(gen_ver);
                     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
                     if let Some(files_obj) = val.get("files").and_then(|v| v.as_object()) {
                         for (rel, rows_v) in files_obj {
@@ -290,15 +372,25 @@ impl PipingLibraryContext {
                     }
                     self.family_index = Some(map);
                 } else {
+                    self.library_status = LibraryStatus::Outdated("invalid".to_string());
                     self.family_perm_denied = true;
                 }
             }
             Err(PluginError::InvalidInput(_)) => {
-                // `piping-lib`가 부여되었으나 아직 `generate_library.bat`를 실행하지 않아 비어 있음 (비오염 폴백)
+                // `piping-lib`가 부여되었으나 아직 라이브러리 파일을 넣지 않아 비어 있음 (비오염 폴백)
+                self.library_status = LibraryStatus::MissingIndex;
                 self.family_perm_denied = true;
                 self.stats.permission_fallbacks += 1;
+                log::log(
+                    Level::Info,
+                    &tr_lib!(
+                        format!("piping-lib/library_index.json이 없어 파라메트릭 모드로 생성합니다. 최신 .sc 라이브러리 ZIP: {LIBRARY_DOWNLOAD_URL}"),
+                        format!("piping-lib/library_index.json not found; using parametric mode. Latest .sc library ZIP: {LIBRARY_DOWNLOAD_URL}")
+                    ),
+                );
             }
             Err(_) => {
+                self.library_status = LibraryStatus::MissingIndex;
                 self.family_perm_denied = true;
                 self.stats.permission_fallbacks += 1;
             }

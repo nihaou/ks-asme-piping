@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 > nul
 echo ============================================================
-echo  SolidCraft KS/ASME 배관 플러그인 한·영 동시 빌드 (v0.5.1)
+echo  SolidCraft KS/ASME 배관 플러그인 한·영 동시 빌드 (v0.5.2)
 echo ============================================================
 echo.
 
@@ -70,8 +70,8 @@ if errorlevel 1 (
 echo.
 echo ============================================================
 echo  완료! 원하는 언어의 설치 파일을 SolidCraft에 설치하세요:
-echo   - 한글판: ks-asme-piping-v0.5.1-ko-install.zip
-echo   - 영문판: ks-asme-piping-v0.5.1-en-install.zip
+echo   - 한글판: ks-asme-piping-v0.5.2-ko-install.zip
+echo   - 영문판: ks-asme-piping-v0.5.2-en-install.zip
 echo  (SolidCraft: Preferences ^> Plugins ^> Install plugin...)
 echo ============================================================
 pause

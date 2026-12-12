@@ -84,6 +84,13 @@ pub fn describe_declarations() -> Declarations {
                         choices: Vec::new(),
                         on_change: None,
                     },
+                    Field {
+                        key: "library_status".to_string(),
+                        label: tr_panel!("라이브러리 상태", "Library Status").to_string(),
+                        kind: FieldKind::Text,
+                        choices: Vec::new(),
+                        on_change: None,
+                    },
                 ],
             }),
         },
@@ -381,6 +388,14 @@ fn collect_body_metrics(measure_info: &Value) -> Vec<BodyMetric> {
 
 /// 현재 열려 있는 도면을 검사/계측해 도킹 BOM 패널 데이터를 갱신하고 JSON 요약을 반환합니다.
 pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
+    collect_and_update_bom_with_status(is_preview, None)
+}
+
+/// 라이브러리 상태 텍스트(`lib_status`)를 함께 반영해 도킹 BOM 패널을 갱신합니다.
+pub fn collect_and_update_bom_with_status(
+    is_preview: bool,
+    lib_status: Option<&str>,
+) -> Result<Value, PluginError> {
     let token_json = design_state::get_token().ok();
     let doc_info = run_cmd("document.inspect", json!({}))?;
     let measure_info = run_cmd("inspect.measure", json!({}))?;
@@ -396,6 +411,10 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
     let total_items: usize = rows.iter().map(|r| r.qty).sum();
     let total_mass_kg: f64 = rows.iter().map(|r| r.mass_kg).sum();
     let total_volume_cm3: f64 = rows.iter().map(|r| r.volume_cm3).sum();
+    let status_text = lib_status.unwrap_or(tr_panel!(
+        "정상 (모델링 실행 시 piping-lib 버전 자동 점검)",
+        "Ready (piping-lib version auto-checked on part placement)"
+    ));
 
     let mut datums = vec![
         Datum {
@@ -413,6 +432,10 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
         Datum {
             path: "/summary/total_volume_cm3".to_string(),
             value: UiValue::Number((total_volume_cm3 * 10.0).round() / 10.0),
+        },
+        Datum {
+            path: "/summary/library_status".to_string(),
+            value: UiValue::Text(status_text.to_string()),
         },
     ];
 

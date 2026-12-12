@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.5.1",
+ "version": "0.5.2",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -10,7 +10,8 @@
  "capabilities": [
   "commands@0.2",
   "design@0.1",
-  "ui@0.1"
+  "ui@0.1",
+  "dialog@0.1"
  ],
  "$defs": {
   "pick_path": {
@@ -410,7 +411,8 @@
      "title": "파라메트릭 직접 생성 (서브어셈블리 + 히스토리 숨김)"
     }
    ],
-   "default": "library_first"
+   "default": "library_first",
+   "x-solidcraft-help": "https://github.com/nihaou/ks-asme-piping-lib/releases/latest"
   },
   "material_opt": {
    "type": "string",
@@ -1507,7 +1509,8 @@
      },
      "x-solidcraft-icon": "icons/attach_flange.svg",
      "x-solidcraft-sections": "collapsible"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "insert-valve",
@@ -1533,8 +1536,8 @@
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_target",
        "title": "대상 선택 (기존 파이프 원통면 / 끝단 면·모서리 / 3D 모서리 / 스케치 선분)",
-       "x-solidcraft-section": "1. 밸브 종류 · 상대 플랜지 · 절단",
-       "description": "이미 생성된 파이프 원통면(자동 스풀 절단 지원), 파이프 끝단 면·모서리, 3D 모서리 또는 스케치 선분을 클릭하세요."
+       "description": "이미 생성된 파이프 원통면(자동 스풀 절단 지원), 파이프 끝단 면·모서리, 3D 모서리 또는 스케치 선분을 클릭하세요.",
+       "x-solidcraft-section": "1. 밸브 종류 · 위치 조절 · 상대 플랜지"
       },
       "valve_type": {
        "type": "string",
@@ -1567,6 +1570,56 @@
         }
        ],
        "default": "gate"
+      },
+      "valve_position": {
+       "type": "string",
+       "title": "밸브 배치 위치",
+       "oneOf": [
+        {
+         "const": "auto",
+         "title": "자동 (파이프 원통면→클릭 지점 / 경로→정중앙)"
+        },
+        {
+         "const": "click",
+         "title": "클릭 위치 (파이프 원통면 클릭 지점)"
+        },
+        {
+         "const": "mid",
+         "title": "구간 정중앙 (t=0.5)"
+        },
+        {
+         "const": "start",
+         "title": "시작점 (t=0.0)"
+        },
+        {
+         "const": "end",
+         "title": "끝점 (t=1.0)"
+        },
+        {
+         "const": "custom_t",
+         "title": "사용자 비율 위치 (0~1)"
+        }
+       ],
+       "default": "auto"
+      },
+      "custom_t_ratio": {
+       "type": "number",
+       "title": "경로 위치 비율 (0.0~1.0)",
+       "x-solidcraft-visible-when": {
+        "field": "valve_position",
+        "eq": "custom_t"
+       },
+       "minimum": 0.0,
+       "maximum": 1.0,
+       "default": 0.5
+      },
+      "valve_offset": {
+       "type": "number",
+       "title": "축 방향 오프셋 (mm)",
+       "minimum": -2000,
+       "maximum": 2000,
+       "default": 0,
+       "unit": "mm"
       },
       "mating_flange_type": {
        "type": "string",
@@ -1653,7 +1706,7 @@
        "$ref": "#/$defs/std_opt",
        "title": "적용 규격",
        "default": "ks",
-       "x-solidcraft-section": "2. 규격 · 배치 위치 · 재질"
+       "x-solidcraft-section": "2. 규격 · 재질 · 라이브러리"
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1678,56 +1731,6 @@
         "eq": "asme"
        }
       },
-      "valve_position": {
-       "type": "string",
-       "title": "밸브 배치 위치",
-       "oneOf": [
-        {
-         "const": "auto",
-         "title": "자동 (파이프 원통면→클릭 지점 / 경로→정중앙)"
-        },
-        {
-         "const": "click",
-         "title": "클릭 위치 (파이프 원통면 클릭 지점)"
-        },
-        {
-         "const": "mid",
-         "title": "구간 정중앙 (t=0.5)"
-        },
-        {
-         "const": "start",
-         "title": "시작점 (t=0.0)"
-        },
-        {
-         "const": "end",
-         "title": "끝점 (t=1.0)"
-        },
-        {
-         "const": "custom_t",
-         "title": "사용자 비율 위치 (0~1)"
-        }
-       ],
-       "default": "auto"
-      },
-      "custom_t_ratio": {
-       "type": "number",
-       "title": "경로 위치 비율 (0.0~1.0)",
-       "x-solidcraft-visible-when": {
-        "field": "valve_position",
-        "eq": "custom_t"
-       },
-       "minimum": 0.0,
-       "maximum": 1.0,
-       "default": 0.5
-      },
-      "valve_offset": {
-       "type": "number",
-       "title": "축 방향 오프셋 (mm)",
-       "minimum": -2000,
-       "maximum": 2000,
-       "default": 0,
-       "unit": "mm"
-      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "물리 재질 및 외관 (PBR)",
@@ -1741,7 +1744,8 @@
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
      "x-solidcraft-sections": "collapsible"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "extend-pipe",
@@ -3219,6 +3223,13 @@
             "key": "total_volume_cm3",
             "label": "총 체적 (cm³)",
             "kind": "number",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "library_status",
+            "label": "라이브러리 상태",
+            "kind": "text",
             "choices": [],
             "on_change": null
            }

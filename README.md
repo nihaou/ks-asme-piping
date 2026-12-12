@@ -2,7 +2,7 @@
 
 SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅·피팅·밸브·구조용 형강 플러그인**입니다.
 
-- **최신 버전:** `v0.5.1`
+- **최신 버전:** `v0.5.2`
 - **지원 호스트:** SolidCraft `0.61.0` 이상 (`craft:plugin@0.2.0`)
 - **자동 업데이트:** SolidCraft `Preferences > Plugins`에서 새 릴리스 자동 감지 지원 (`updates.github: nihaou/ks-asme-piping`)
 
@@ -13,7 +13,7 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
 - **5분할 SolidWorks Routing 스타일 리본 메뉴 구성**
   1. **배관 라우팅 (`route-pipe`)**: 스케치 선분 및 **3D 바디 모서리(비평면 3D 모서리 체인 포함)**를 따라 KS(SPP/SPPS) · ASME(B36.10) 배관, 분기(T), 리듀서, 끝단 플랜지를 자동 라우팅 및 `Piping_Library` 컴포넌트로 분리 생성합니다.
   2. **파이프·경로 플랜지 부착 (`attach-flange`)**: **기존 파이프 끝단 면(`face`)·원형 모서리(`edge`) 다중 선택**, **파이프 원통 외벽(`face`) 중간 클릭 삽입 + 끝단·엘보 간섭 방지 안전 절단(맞댐 쌍 플랜지 자동 배치)**, 3D 모서리 및 스케치 선분에 KS B 1503 · ASME B16.5 플랜지를 외경 기반 **DN 자동 감지** 및 실물 **PTFE/EPDM 가스켓 링**과 함께 동축 부착합니다.
-  3. **밸브 삽입 (`insert-valve`)**: **다중 파이프 원통 외벽(`face`) 일괄 선택**, 끝단 면/모서리, 3D 모서리, 스케치 선분에 게이트·글로브(보닛+핸드휠), 볼·버터플라이(스템+레버), 체크(점검 커버) 밸브를 회전 방향(`stem_angle_deg`)까지 지정해 삽입합니다. 대화상자 최상단 섹션에서 **양쪽 상대 플랜지 형식(`자동` / `SO` / `WN` / `미부착`)**과 **기존 파이프 자동 절단(WN 웰드넥 맞대기 절단 폭 자동 계산 포함)**을 즉시 제어할 수 있으며, 동일 규격 밸브·플랜지·외벽 분기를 반복 배치해도 루트 피처 이름 충돌 없이 깔끔하게 생성됩니다.
+  3. **밸브 삽입 (`insert-valve`)**: **다중 파이프 원통 외벽(`face`) 일괄 선택**, 끝단 면/모서리, 3D 모서리, 스케치 선분에 게이트·글로브(보닛+핸드휠), 볼·버터플라이(스템+레버), 체크(점검 커버) 밸브를 회전 방향(`stem_angle_deg`)까지 지정해 삽입합니다. 최상단 섹션에서 **배치 위치·오프셋(mm)과 `dialog@0.1` 실시간 이동 거리·정중앙/끝단 스냅 상태 표시**, **미리보기 전용 3D `+방향 화살표` · 스냅 강조 헤일로 링 · 이동 거리 바**, **양쪽 상대 플랜지 형식(`자동` / `SO` / `WN` / `미부착`)** 및 **자동 스풀 절단**을 즉시 제어할 수 있습니다.
   4. **파이프 연장·외벽 분기 (`extend-pipe`)**: 스케치 없이 기존 파이프 끝단 면/원형 모서리를 클릭해 **직관 연장 · 90°/45° 엘보(방향각 회전) · 동심 리듀서 · 엔드 캡**을 연속 조립하고, **기존 파이프 원통 외벽을 클릭하면 90° 외벽 분기 지관(`branch_tap`, 동경/이경 + 본관 새들 절삭·유로 관통)**까지 바로 뽑아 새 끝단에 플랜지까지 자동 부착합니다.
   5. **원점 단품 & 경로 형강 생성 (`make`)**: 배관 피팅·플랜지·밸브 단품 및 KS 구조용 형강(H형강, ㄷ형강, ㄱ형강, IPE, 정사각관)을 원점 또는 **선택한 스케치 직선·3D 모서리 경로를 따라 일괄 생성**합니다.
 - **물리 재질(PBR) · 도면 BOM(`assembly.bom`) 자동 합산 · 인터랙티브 BOM 패널 (`v0.5.0`)**
@@ -44,15 +44,21 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
 3. 권한 확인 창에서 **`file` 명령 그룹**을 승인하고(외부 `.sc` 패밀리 라이브러리를 사용할 경우 `piping-lib` 폴더 경로 선택), **Install**을 클릭합니다.
 
 ### 방법 2: Releases에서 ZIP 다운로드 후 설치
-1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.5.1.zip`을 다운로드합니다.
+1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.5.2.zip`을 다운로드합니다.
 2. SolidCraft에서 **Preferences > Plugins > Install plugin…** 으로 ZIP 파일을 선택해 설치합니다.
 
 ---
 
-## 선택 사항: `.sc` 패밀리 라이브러리 생성 (`piping-lib`)
+## 선택 사항: `.sc` 패밀리 라이브러리 설치 (`piping-lib`)
 
+### 방법 A: 미리 빌드된 라이브러리 ZIP 바로 다운로드 (권장 · Python 불필요)
+1. [ks-asme-piping-lib Releases](https://github.com/nihaou/ks-asme-piping-lib/releases/latest)에서 최신 `piping-lib-v0.5.2.zip`을 내려받아 압축을 풉니다.
+2. SolidCraft **Preferences > Plugins**에서 `piping-lib` 읽기 전용 폴더를 압축 해제한 `piping-lib` 폴더로 지정합니다.
+3. 구버전 `piping-lib`이 연결되어 있으면 플러그인이 `library_index.json` 버전을 자동 감지해 BOM 패널과 로그에 업데이트 경고와 다운로드 링크를 표시하고, 안전하게 파라메트릭 모드로 자동 폴백합니다.
+
+### 방법 B: 로컬에서 직접 생성
 1. 이 저장소를 클론하거나 소스 ZIP을 내려받습니다.
-2. `generate_library.bat`을 실행해 `piping-lib/` 폴더를 생성합니다.
+2. `generate_library.bat`을 실행해 `piping-lib/` 폴더를 생성합니다(불필요한 `.bak` 파일은 자동 정리됩니다).
 3. SolidCraft **Preferences > Plugins** 설치/갱신 시 `piping-lib` 읽기 전용 폴더로 생성된 경로를 지정합니다.
 
 ---
@@ -65,7 +71,7 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
   ```powershell
   cargo test --lib
   cargo clippy --target wasm32-unknown-unknown -- -D warnings
-  solidcraft-cli plugin check ks-asme-piping-0.5.1.zip --json
+  solidcraft-cli plugin check ks-asme-piping-0.5.2.zip --json
   solidcraft-cli plugin test . --json --require-cases
   ```
 

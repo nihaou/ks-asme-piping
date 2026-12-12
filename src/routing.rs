@@ -1471,3 +1471,270 @@ pub fn make_steel_along_paths(
     })
     .to_string())
 }
+
+// ============================================================================
+// 미리보기 전용 3D 위치 가이드 (방향 화살표 · 정중앙/끝단 스냅 강조 링 · 이동 거리 바)
+// ============================================================================
+
+fn create_preview_ring(
+    center: [f64; 3],
+    axis: [f64; 3],
+    r_out: f64,
+    r_in: f64,
+    thickness: f64,
+    name: &str,
+) {
+    if r_out <= r_in + 0.5 || thickness < 0.5 {
+        return;
+    }
+    let start = add3(center, scale3(axis, -thickness * 0.5));
+    let sk_out = format!("{name} OutSk");
+    if create_sketch_on_normal(start, axis, &sk_out).is_err() {
+        return;
+    }
+    let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_out }));
+    let _ = run_cmd("sketch.finish", json!({}));
+    let Ok(out) = run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": thickness,
+            "operation": "new",
+            "body_name": name,
+            "name": format!("{name} Solid")
+        }),
+    ) else {
+        return;
+    };
+    let actual = out
+        .get("created_bodies")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(name)
+        .to_string();
+
+    let cut_start = add3(center, scale3(axis, -(thickness * 0.5 + 1.0)));
+    let sk_in = format!("{name} InSk");
+    if create_sketch_on_normal(cut_start, axis, &sk_in).is_ok() {
+        let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_in }));
+        let _ = run_cmd("sketch.finish", json!({}));
+        let _ = run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": thickness + 2.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{name} Hole")
+            }),
+        );
+    }
+    crate::path::hide_browser_items(&[&sk_out, &sk_in]);
+}
+
+/// `plugin.preview == true` 상태에서만 선택 파이프 구간 위에 3D 위치 가이드를 렌더링합니다.
+/// (실제 Run/적용 시에는 호출되지 않으므로 최종 모델에 어떠한 잔여물도 남기지 않습니다.)
+///
+/// - **3D `+offset` 방향 화살표**: 파이프 옆에 떠 있는 원통+원뿔 화살표로 `+` 오프셋 진행 방향을 직관적으로 표시
+/// - **중간점(50%) · 끝단 안전 경계 마커**: 구간 정중앙과 양 끝 안전 경계에 기준 링 표시
+/// - **스냅 강조 헤일로 링**: 정중앙(이중 링) 또는 끝단 안전위치/1·3사분점에 스냅 시 밸브/플랜지 외곽에 대형 강조 링 표시
+/// - **이동 거리(Offset) 가이드 바**: 원래 클릭/기준점에서 현재 이동된 중심까지 축 방향 3D 레일 표시
+#[allow(clippy::too_many_arguments)]
+pub fn draw_preview_position_guides(
+    seg_start: [f64; 3],
+    axis_dir: [f64; 3],
+    pipe_od: f64,
+    flange_od: f64,
+    half_part_span: f64,
+    pl: &crate::dialog::SegmentPlacement,
+    tag_prefix: &str,
+) {
+    if pl.seg_len < 5.0 {
+        return;
+    }
+    let (up_dir, side_dir, axis_n) = orthonormal_frame(axis_dir, 0.0);
+    let guide_radial = crate::path::norm3(add3(side_dir, scale3(up_dir, 0.15))).unwrap_or(side_dir);
+    let guide_r = (flange_od * 0.68 + 38.0).clamp(64.0, 320.0);
+    let pt_axis = |t: f64| add3(seg_start, scale3(axis_n, t));
+    let pt_guide = |t: f64| add3(pt_axis(t), scale3(guide_radial, guide_r));
+
+    let r_shaft = (pipe_od * 0.08).clamp(3.2, 11.0);
+    let l_shaft = (pipe_od * 0.95).clamp(38.0, 140.0);
+    let r_head = r_shaft * 2.8;
+    let l_head = (r_head * 2.6).clamp(22.0, 72.0);
+
+    // 1) +offset 3D 방향 화살표 (몸통 + 원뿔 화살촉 1개 바디 — 플랜지 바깥 여백에 선명하게 표시)
+    let t_arrow = (pl.t_final + half_part_span + 32.0).min(pl.seg_len + 40.0);
+    let arrow_name = format!("{tag_prefix} _PrevArrow");
+    let shaft_sk = format!("{arrow_name} ShaftSk");
+    if create_sketch_on_normal(pt_guide(t_arrow), axis_n, &shaft_sk).is_ok() {
+        let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_shaft }));
+        let _ = run_cmd("sketch.finish", json!({}));
+        if let Ok(out) = run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": l_shaft,
+                "operation": "new",
+                "body_name": arrow_name,
+                "name": format!("{arrow_name} Shaft")
+            }),
+        ) {
+            let actual_arrow = out
+                .get("created_bodies")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .unwrap_or(&arrow_name)
+                .to_string();
+
+            let head_sk = format!("{arrow_name} HeadSk");
+            let tip_r = (r_head * 0.06).max(0.35);
+            let taper_deg = ((tip_r - r_head) / l_head).atan().to_degrees();
+            if create_sketch_on_normal(pt_guide(t_arrow + l_shaft - 0.5), axis_n, &head_sk).is_ok() {
+                let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_head }));
+                let _ = run_cmd("sketch.finish", json!({}));
+                let _ = run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": l_head + 0.5,
+                        "taper": format!("{taper_deg:.4} deg"),
+                        "operation": "join",
+                        "targets": [actual_arrow],
+                        "name": format!("{arrow_name} Head")
+                    }),
+                );
+                crate::path::hide_browser_items(&[&head_sk]);
+            }
+        }
+        crate::path::hide_browser_items(&[&shaft_sk]);
+    }
+
+    // 2) 스냅 강조 대형 헤일로 링 (정중앙 스냅 = 이중 링, 끝단/사분점 스냅 = 강조 단일 링)
+    let halo_r_in = flange_od * 0.5 + (pipe_od * 0.12).clamp(5.0, 22.0);
+    let halo_r_out = flange_od * 0.5 + (pipe_od * 0.28).clamp(13.0, 44.0);
+    let halo_t = (pipe_od * 0.09).clamp(4.0, 14.0);
+    match pl.snap {
+        crate::dialog::SnapKind::Midpoint => {
+            create_preview_ring(
+                pt_axis(pl.t_final - halo_t * 1.15),
+                axis_n,
+                halo_r_out,
+                halo_r_in,
+                halo_t,
+                &format!("{tag_prefix} _PrevSnapMidA"),
+            );
+            create_preview_ring(
+                pt_axis(pl.t_final + halo_t * 1.15),
+                axis_n,
+                halo_r_out,
+                halo_r_in,
+                halo_t,
+                &format!("{tag_prefix} _PrevSnapMidB"),
+            );
+        }
+        crate::dialog::SnapKind::StartLimit
+        | crate::dialog::SnapKind::EndLimit
+        | crate::dialog::SnapKind::Quarter25
+        | crate::dialog::SnapKind::Quarter75 => {
+            create_preview_ring(
+                pt_axis(pl.t_final),
+                axis_n,
+                halo_r_out,
+                halo_r_in,
+                halo_t * 1.2,
+                &format!("{tag_prefix} _PrevSnapHalo"),
+            );
+        }
+        crate::dialog::SnapKind::Free => {}
+    }
+
+    // 3) 비활성 정중앙(50%) 목표 마커 링 & 시작/끝 안전 경계 눈금 링
+    let ref_r_in = pipe_od * 0.5 + 2.0;
+    let ref_r_out = pipe_od * 0.5 + (pipe_od * 0.18).clamp(7.0, 22.0);
+    let t_mid = pl.seg_len * 0.5;
+    if pl.snap != crate::dialog::SnapKind::Midpoint && (pl.t_final - t_mid).abs() > half_part_span + 6.0 {
+        create_preview_ring(
+            pt_axis(t_mid),
+            axis_n,
+            ref_r_out,
+            ref_r_in,
+            3.5,
+            &format!("{tag_prefix} _PrevMidTick"),
+        );
+    }
+    if pl.fits_cut {
+        let lim_r_out = pipe_od * 0.5 + (pipe_od * 0.12).clamp(5.0, 14.0);
+        if pl.snap != crate::dialog::SnapKind::StartLimit
+            && (pl.t_final - pl.t_min_safe).abs() > half_part_span + 4.0
+        {
+            create_preview_ring(
+                pt_axis(pl.t_min_safe),
+                axis_n,
+                lim_r_out,
+                ref_r_in,
+                2.5,
+                &format!("{tag_prefix} _PrevStartLim"),
+            );
+        }
+        if pl.snap != crate::dialog::SnapKind::EndLimit
+            && (pl.t_final - pl.t_max_safe).abs() > half_part_span + 4.0
+        {
+            create_preview_ring(
+                pt_axis(pl.t_max_safe),
+                axis_n,
+                lim_r_out,
+                ref_r_in,
+                2.5,
+                &format!("{tag_prefix} _PrevEndLim"),
+            );
+        }
+    }
+
+    // 4) 기준점(t_base) → 최종 위치(t_final) 오프셋 이동 거리 3D 가이드 바
+    let moved = (pl.t_final - pl.t_base).abs();
+    if moved >= 2.0 {
+        let t_lo = pl.t_base.min(pl.t_final);
+        let rail_r = (r_shaft * 0.62).clamp(1.8, 6.0);
+        let cap_r = (r_shaft * 1.65).clamp(4.5, 14.0);
+        let rail_name = format!("{tag_prefix} _PrevOffsetBar");
+        let rail_sk = format!("{rail_name} Sk");
+        if create_sketch_on_normal(pt_guide(t_lo), axis_n, &rail_sk).is_ok() {
+            let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": rail_r }));
+            let _ = run_cmd("sketch.finish", json!({}));
+            if let Ok(out) = run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": moved,
+                    "operation": "new",
+                    "body_name": rail_name,
+                    "name": format!("{rail_name} Rail")
+                }),
+            ) {
+                let actual_rail = out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&rail_name)
+                    .to_string();
+                for (cap_tag, cap_t) in [("StartCap", pl.t_base), ("EndCap", pl.t_final)] {
+                    let csk = format!("{rail_name} {cap_tag}Sk");
+                    if create_sketch_on_normal(pt_guide(cap_t - 1.5), axis_n, &csk).is_ok() {
+                        let _ = run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": cap_r }));
+                        let _ = run_cmd("sketch.finish", json!({}));
+                        let _ = run_cmd(
+                            "solid.extrude",
+                            json!({
+                                "distance": 3.0,
+                                "operation": "join",
+                                "targets": [actual_rail],
+                                "name": format!("{rail_name} {cap_tag}")
+                            }),
+                        );
+                        crate::path::hide_browser_items(&[&csk]);
+                    }
+                }
+            }
+            crate::path::hide_browser_items(&[&rail_sk]);
+        }
+    }
+}

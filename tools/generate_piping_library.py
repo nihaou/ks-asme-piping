@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 FINISH_PIPE = "starter.metal.carbon-steel-polished"
@@ -887,6 +888,12 @@ def run_job(cli_path, rel_out, script_obj, out_root: Path, dry_run: bool):
             capture_output=True, text=True, timeout=180,
         )
         if proc.returncode == 0 and target_sc.is_file():
+            bak_path = target_sc.with_suffix(target_sc.suffix + ".bak")
+            if bak_path.exists():
+                try:
+                    bak_path.unlink()
+                except OSError:
+                    pass
             return (rel_out, True, f"{target_sc.stat().st_size} B")
         err = (proc.stderr or proc.stdout or "unknown error").strip().splitlines()
         return (rel_out, False, err[-1] if err else f"exit {proc.returncode}")
@@ -904,6 +911,7 @@ def main():
     ap.add_argument("--out", default="piping-lib", help="Output library directory (default: piping-lib)")
     ap.add_argument("--cli", default=None, help="Path to solidcraft-cli(.exe)")
     ap.add_argument("--workers", type=int, default=4, help="Parallel CLI workers (default: 4)")
+    ap.add_argument("--zip", dest="zip_out", default=None, help="Optional path to package a clean distributable piping-lib ZIP")
     ap.add_argument("--dry-run", action="store_true", help="Validate all scripts without running solidcraft-cli")
     args = ap.parse_args()
 
@@ -976,7 +984,7 @@ def main():
 
     total_rows = sum(len(r) for r in index_entries.values())
     print("==============================================================")
-    print(" KS/ASME Piping & Steel Family Table Generator v0.5.0")
+    print(" KS/ASME Piping & Steel Family Table Generator v0.5.2")
     print(f" Files: {len(jobs)} .sc family tables | Configurations: {total_rows} rows")
     if not args.dry_run:
         print(f" CLI  : {cli_path}")
@@ -1000,10 +1008,18 @@ def main():
 
     if not args.dry_run:
         out_root.mkdir(parents=True, exist_ok=True)
+        # Remove any stray .bak backup files left by solidcraft-cli --save
+        for bak in out_root.rglob("*.bak"):
+            try:
+                bak.unlink()
+            except OSError:
+                pass
         (out_root / "library_index.json").write_text(
             json.dumps(
                 {
-                    "generator_version": "0.5.0",
+                    "schema_version": 2,
+                    "generator_version": "0.5.2",
+                    "min_plugin_version": "0.5.0",
                     "valve_operators": True,
                     "files": index_entries,
                     "total_configurations": total_rows,
@@ -1013,6 +1029,16 @@ def main():
             ) + "\n",
             encoding="utf-8",
         )
+        if args.zip_out and not fail_list:
+            zp_path = Path(args.zip_out)
+            if not zp_path.is_absolute():
+                zp_path = repo_root / zp_path
+            with zipfile.ZipFile(zp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for fpath in sorted(out_root.rglob("*")):
+                    if fpath.is_file() and fpath.suffix != ".bak":
+                        arc = Path("piping-lib") / fpath.relative_to(out_root)
+                        zf.write(fpath, arc.as_posix())
+            print(f"Packaged clean library ZIP: {zp_path} ({zp_path.stat().st_size:,} B)")
 
     print(f"\nDone in {time.time() - t0:.1f}s: {ok_cnt}/{len(jobs)} succeeded, {len(fail_list)} failed.")
     return 0 if not fail_list else 2

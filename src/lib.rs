@@ -1,5 +1,6 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.1 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.2 (craft:plugin@0.2.0)
 
+mod dialog;
 mod library;
 mod panel;
 mod path;
@@ -20,13 +21,14 @@ use specs::{
 };
 
 wit_bindgen::generate!({
-    world: "panel-plugin",
+    world: "panel-dialog-plugin",
     path: "wit/plugin.wit",
 });
 
 use craft::plugin::commands;
 use craft::plugin::log::{self, Level};
 use craft::plugin::types::{FieldFailure, PluginError};
+use exports::craft::plugin::dialog_provider::Guest as DialogGuest;
 use exports::craft::plugin::entry::Guest;
 use exports::craft::plugin::ui_provider::{
     Declarations as UiDeclarations, Guest as UiGuest, UiEvent,
@@ -120,23 +122,23 @@ pub(crate) struct UnifiedParams {
     #[serde(default)]
     separate_bodies: Option<bool>,
     #[serde(default)]
-    gasket_gap: Option<f64>,
+    pub(crate) gasket_gap: Option<f64>,
     #[serde(default)]
-    attach_position: Option<String>,
+    pub(crate) attach_position: Option<String>,
     #[serde(default)]
-    custom_t_ratio: Option<f64>,
+    pub(crate) custom_t_ratio: Option<f64>,
     #[serde(default)]
-    flange_offset: Option<f64>,
+    pub(crate) flange_offset: Option<f64>,
     #[serde(default)]
-    flip_direction: Option<bool>,
+    pub(crate) flip_direction: Option<bool>,
     #[serde(default)]
-    pair_mating_flange: Option<bool>,
+    pub(crate) pair_mating_flange: Option<bool>,
     #[serde(default)]
-    auto_pair_mid_pipe: Option<bool>,
+    pub(crate) auto_pair_mid_pipe: Option<bool>,
     #[serde(default)]
-    valve_type: Option<String>,
+    pub(crate) valve_type: Option<String>,
     #[serde(default)]
-    valve_position: Option<String>,
+    pub(crate) valve_position: Option<String>,
     #[serde(default)]
     pub(crate) valve_offset: Option<f64>,
     #[serde(default)]
@@ -3431,29 +3433,30 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
 
         // 기존 파이프 원통면 중간에 플랜지를 삽입하는 경우 스풀 분할(자동 절단 + 끝단/엘보 간섭 방지 안전 클램핑) 수행
         let mut effective_user_off = user_off;
+        let (mid_cut_rel_min, mid_cut_rel_max) = if effective_pair {
+            let half_cut = match ftype {
+                "so" => gap * 0.5 + rf_h,
+                "wn" => gap * 0.5 + z_end,
+                _ => gap * 0.5 + z_back,
+            }
+            .max(1.0);
+            (-half_cut, half_cut)
+        } else {
+            let sgn = if dir_sign >= 0.0 { 1.0 } else { -1.0 };
+            let z_min = -gap.max(2.0);
+            let z_max = match ftype {
+                "so" => rf_h.max(0.5),
+                "wn" => z_end,
+                _ => z_back,
+            };
+            let a = sgn * z_min;
+            let b = sgn * z_max;
+            (a.min(b), a.max(b))
+        };
         if cut_pipe_enabled {
             if let Some(ref ci) = cut_info {
                 let raw_anchor_pt = add3(ci.origin, scale3(ci.axis_dir, user_off));
-                let (cut_rel_min, cut_rel_max) = if effective_pair {
-                    let half_cut = match ftype {
-                        "so" => gap * 0.5 + rf_h,
-                        "wn" => gap * 0.5 + z_end,
-                        _ => gap * 0.5 + z_back,
-                    }
-                    .max(1.0);
-                    (-half_cut, half_cut)
-                } else {
-                    let sgn = if dir_sign >= 0.0 { 1.0 } else { -1.0 };
-                    let z_min = -gap.max(2.0);
-                    let z_max = match ftype {
-                        "so" => rf_h.max(0.5),
-                        "wn" => z_end,
-                        _ => z_back,
-                    };
-                    let a = sgn * z_min;
-                    let b = sgn * z_max;
-                    (a.min(b), a.max(b))
-                };
+                let (cut_rel_min, cut_rel_max) = (mid_cut_rel_min, mid_cut_rel_max);
                 let cut_span = (cut_rel_max - cut_rel_min).max(2.0);
                 let seg_len = dist3(ci.seg_start, ci.seg_end);
 
@@ -3503,6 +3506,32 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                         ),
                     );
                 }
+            }
+        }
+        // 미리보기 전용 3D 위치 가이드(+방향 화살표 · 정중앙/끝단 스냅 강조 링 · 오프셋 이동 바)
+        if lib_ctx.is_preview {
+            if let Some(ref ci) = cut_info {
+                let seg_len = dist3(ci.seg_start, ci.seg_end);
+                let t_base_pt = dot3(sub3(ci.origin, ci.seg_start), ci.axis_dir);
+                let pl = dialog::evaluate_segment_placement(
+                    seg_len,
+                    t_base_pt,
+                    "click",
+                    0.5,
+                    user_off,
+                    cut_pipe_enabled,
+                    mid_cut_rel_min,
+                    mid_cut_rel_max,
+                );
+                routing::draw_preview_position_guides(
+                    ci.seg_start,
+                    ci.axis_dir,
+                    pipe_od,
+                    fspec.od,
+                    (z_end + gap * 0.5).max(15.0),
+                    &pl,
+                    &base_label,
+                );
             }
         }
 
@@ -3696,6 +3725,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         seg_start: [f64; 3],
         seg_end: [f64; 3],
         axis_dir: [f64; 3],
+        click_on_axis: [f64; 3],
     }
 
     struct ValveAnchorPick {
@@ -3757,6 +3787,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                         seg_start,
                         seg_end,
                         axis_dir,
+                        click_on_axis,
                     }),
                 }
             }
@@ -3968,14 +3999,16 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         let pipe_id = pspec.id();
 
         // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브(+가스켓/WN 목 길이) 폭만큼 안전 클램핑 후 자동 절단
+        let valve_cut_span = match effective_mating_ft {
+            Some("wn") => ftf + 2.0 * (gap + wn_z_end),
+            Some(_) => ftf + 2.0 * gap,
+            None => ftf,
+        };
+        let valve_half_cut = valve_cut_span * 0.5;
         if should_cut {
             if let Some(ref ci) = cut_pipe_info {
-                let cut_span = match effective_mating_ft {
-                    Some("wn") => ftf + 2.0 * (gap + wn_z_end),
-                    Some(_) => ftf + 2.0 * gap,
-                    None => ftf,
-                };
-                let half_cut = cut_span * 0.5;
+                let cut_span = valve_cut_span;
+                let half_cut = valve_half_cut;
                 let raw_center = add3(a_orig, scale3(a_norm, v_off));
                 let seg_len = dist3(ci.seg_start, ci.seg_end);
                 if let Some(delta) = clamp_mid_pipe_cut_delta(
@@ -4022,6 +4055,32 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                         ),
                     );
                 }
+            }
+        }
+        // 미리보기 전용 3D 위치 가이드(+방향 화살표 · 정중앙/끝단 스냅 강조 링 · 오프셋 이동 바)
+        if lib_ctx.is_preview {
+            if let Some(ref ci) = cut_pipe_info {
+                let seg_len = dist3(ci.seg_start, ci.seg_end);
+                let t_click = dot3(sub3(ci.click_on_axis, ci.seg_start), ci.axis_dir);
+                let pl = dialog::evaluate_segment_placement(
+                    seg_len,
+                    t_click,
+                    pos,
+                    p.custom_t_ratio.unwrap_or(0.5),
+                    p.valve_offset.unwrap_or(0.0),
+                    should_cut,
+                    -valve_half_cut,
+                    valve_half_cut,
+                );
+                routing::draw_preview_position_guides(
+                    ci.seg_start,
+                    ci.axis_dir,
+                    pipe_od,
+                    fspec.od,
+                    valve_half_cut,
+                    &pl,
+                    &v_label,
+                );
             }
         }
 
@@ -4407,9 +4466,16 @@ impl Guest for PipingPlugin {
         }?;
 
         if !is_preview {
-            let _ = panel::collect_and_update_bom(false);
+            let lib_status = lib_ctx.status_summary_text();
+            let _ = panel::collect_and_update_bom_with_status(false, lib_status.as_deref());
         }
         Ok(result)
+    }
+}
+
+impl DialogGuest for PipingPlugin {
+    fn update_fields(entry: String, values: String) -> Result<String, PluginError> {
+        dialog::handle_update_fields(&entry, &values)
     }
 }
 
