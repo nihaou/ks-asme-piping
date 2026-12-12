@@ -1,21 +1,21 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.3.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.4.0 (craft:plugin@0.2.0)
 
 mod library;
 mod panel;
 mod path;
+mod routing;
 mod specs;
 
 use library::{is_preview_mode, MaterialPreset, PartSourceMode, PipingLibraryContext};
 use path::{
-    create_anchor_plane, resolve_circular_edge_rim, resolve_path_selection, PathAnchor,
-    ResolvedPath,
+    add3, create_anchor_plane, dist3, resolve_anchor_origin_normal, resolve_path_selection,
+    resolve_pipe_targets, scale3, sub3, PathAnchor, PipePickTarget, ResolvedPath,
 };
-
 use serde::Deserialize;
 use serde_json::{json, Value};
 use specs::{
-    find_angle, find_channel, find_fitting, find_flange, find_hbeam, find_ipe, find_pipe,
-    find_pipe_default, find_sq_tube, find_valve, FlangeSpec, Standard,
+    detect_dn_from_diameter, find_angle, find_channel, find_fitting, find_flange, find_hbeam,
+    find_ipe, find_pipe, find_pipe_default, find_sq_tube, find_valve, FlangeSpec, Standard,
 };
 
 wit_bindgen::generate!({
@@ -36,30 +36,32 @@ struct PipingPlugin;
 export!(PipingPlugin);
 
 #[derive(Debug, Deserialize)]
-struct UnifiedParams {
+pub(crate) struct UnifiedParams {
     #[serde(default)]
-    category: Option<String>,
+    pub(crate) category: Option<String>,
 
     // 공통 (배관 / 피팅 / 플랜지)
     #[serde(default)]
-    standard: Option<String>,
+    pub(crate) standard: Option<String>,
     #[serde(default)]
-    dn: Option<String>,
+    pub(crate) dn: Option<String>,
     #[serde(default)]
-    schedule_ks: Option<String>,
+    pub(crate) auto_detect_dn: Option<bool>,
     #[serde(default)]
-    schedule_asme: Option<String>,
+    pub(crate) schedule_ks: Option<String>,
+    #[serde(default)]
+    pub(crate) schedule_asme: Option<String>,
 
     // 배관 직관 및 스케치/끝단 플랜지 옵션
     #[serde(default)]
-    pipe_length: Option<f64>,
+    pub(crate) pipe_length: Option<f64>,
     #[serde(default)]
-    placement_mode: Option<String>,
+    pub(crate) placement_mode: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
-    sketch_ref: Option<String>,
+    pub(crate) sketch_ref: Option<String>,
     #[serde(default)]
-    path_selection: Option<Vec<Value>>,
+    pub(crate) path_selection: Option<Vec<Value>>,
     #[serde(default)]
     auto_elbow: Option<bool>,
     #[serde(default)]
@@ -133,9 +135,22 @@ struct UnifiedParams {
     #[serde(default)]
     valve_position: Option<String>,
     #[serde(default)]
-    valve_offset: Option<f64>,
+    pub(crate) valve_offset: Option<f64>,
     #[serde(default)]
-    include_mating_flanges: Option<bool>,
+    pub(crate) include_mating_flanges: Option<bool>,
+    #[serde(default)]
+    pub(crate) include_gasket: Option<bool>,
+    #[serde(default)]
+    pub(crate) cut_existing_pipe: Option<bool>,
+    #[serde(default)]
+    pub(crate) stem_angle_deg: Option<f64>,
+    // 파이프 끝단 이어 붙이기 (`extend-pipe`)
+    #[serde(default)]
+    pub(crate) extend_type: Option<String>,
+    #[serde(default)]
+    pub(crate) straight_length: Option<f64>,
+    #[serde(default)]
+    pub(crate) bend_angle_deg: Option<f64>,
     #[serde(default)]
     sketch_length: Option<f64>,
     #[serde(default)]
@@ -163,43 +178,47 @@ struct UnifiedParams {
 
     // 배관 피팅
     #[serde(default)]
-    fitting_type: Option<String>,
+    pub(crate) fitting_type: Option<String>,
     #[serde(default)]
-    elbow_radius: Option<String>,
+    pub(crate) elbow_radius: Option<String>,
     #[serde(default)]
-    reducer_dn2: Option<String>,
+    pub(crate) reducer_dn2: Option<String>,
 
     // 플랜지 (KS / ASME 분리)
     #[serde(default)]
-    rating_ks: Option<String>,
+    pub(crate) rating_ks: Option<String>,
     #[serde(default)]
-    rating_asme: Option<String>,
+    pub(crate) rating_asme: Option<String>,
     #[serde(default)]
-    flange_type_ks: Option<String>,
+    pub(crate) flange_type_ks: Option<String>,
     #[serde(default)]
-    flange_type_asme: Option<String>,
+    pub(crate) flange_type_asme: Option<String>,
     #[serde(default)]
-    facing: Option<String>,
+    pub(crate) facing: Option<String>,
 
     // 형강
     #[serde(default)]
-    steel_type: Option<String>,
+    pub(crate) steel_type: Option<String>,
     #[serde(default)]
-    hbeam_size: Option<String>,
+    pub(crate) hbeam_size: Option<String>,
     #[serde(default)]
-    channel_size: Option<String>,
+    pub(crate) channel_size: Option<String>,
     #[serde(default)]
-    angle_size: Option<String>,
+    pub(crate) angle_size: Option<String>,
     #[serde(default)]
-    ipe_size: Option<String>,
+    pub(crate) ipe_size: Option<String>,
     #[serde(default)]
-    shs_size: Option<String>,
+    pub(crate) shs_size: Option<String>,
     #[serde(default)]
-    steel_length: Option<f64>,
+    pub(crate) steel_length: Option<f64>,
     #[serde(default)]
-    part_source: Option<String>,
+    pub(crate) steel_path_selection: Option<Vec<Value>>,
     #[serde(default)]
-    material: Option<String>,
+    pub(crate) steel_roll_angle: Option<f64>,
+    #[serde(default)]
+    pub(crate) part_source: Option<String>,
+    #[serde(default)]
+    pub(crate) material: Option<String>,
 }
 
 macro_rules! tr {
@@ -212,14 +231,14 @@ macro_rules! tr {
     }};
 }
 
-fn invalid_input(field: &str, reason: impl Into<String>) -> PluginError {
+pub(crate) fn invalid_input(field: &str, reason: impl Into<String>) -> PluginError {
     PluginError::InvalidInput(FieldFailure {
         field: field.to_string(),
         reason: reason.into(),
     })
 }
 
-fn parse_standard(opt: &Option<String>) -> Result<Standard, PluginError> {
+pub(crate) fn parse_standard(opt: &Option<String>) -> Result<Standard, PluginError> {
     match opt.as_deref().unwrap_or("ks") {
         "ks" => Ok(Standard::Ks),
         "asme" => Ok(Standard::Asme),
@@ -227,13 +246,13 @@ fn parse_standard(opt: &Option<String>) -> Result<Standard, PluginError> {
     }
 }
 
-fn parse_dn(field: &str, opt: &Option<String>, default_val: &str) -> Result<u16, PluginError> {
+pub(crate) fn parse_dn(field: &str, opt: &Option<String>, default_val: &str) -> Result<u16, PluginError> {
     let s = opt.as_deref().unwrap_or(default_val);
     s.parse::<u16>()
         .map_err(|_| invalid_input(field, tr!(format!("호칭경(DN) 형식이 올바르지 않습니다: {s}"), format!("Invalid nominal size (DN): {s}"))))
 }
 
-fn resolve_schedule(std: Standard, p: &UnifiedParams) -> (&'static str, &str) {
+pub(crate) fn resolve_schedule(std: Standard, p: &UnifiedParams) -> (&'static str, &str) {
     match std {
         Standard::Ks => ("schedule_ks", p.schedule_ks.as_deref().unwrap_or("SPP")),
         Standard::Asme => ("schedule_asme", p.schedule_asme.as_deref().unwrap_or("40")),
@@ -895,7 +914,7 @@ fn flange_sc_rel_path(std: Standard, rating: &str, ftype: &str, facing: &str) ->
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attach_flange_on_path_end(
+pub(crate) fn attach_flange_on_path_end(
     std: Standard,
     dn: u16,
     p: &UnifiedParams,
@@ -957,7 +976,30 @@ fn attach_flange_on_path_end(
     }
 
     let comp_id = if target_body.is_none() {
-        lib_ctx.begin_parametric_component(prefix)?
+        let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
+        let std_code = if std == Standard::Ks { "KS B 1503" } else { "ASME B16.5" };
+        let pn = format!(
+            "FLG-{std_str}-{}-DN{dn}-{}-{}",
+            spec.rating,
+            ftype.to_uppercase(),
+            facing.to_uppercase()
+        );
+        let desc = format!(
+            "Flange {std_str} {} DN{dn} {}-{} ({std_code})",
+            spec.rating,
+            ftype.to_uppercase(),
+            facing.to_uppercase()
+        );
+        let bolt_spec = spec.bolt_spec_label();
+        lib_ctx.begin_parametric_component_with_bom(
+            prefix,
+            &pn,
+            &desc,
+            std_code,
+            tr!("플랜지", "Flange"),
+            None,
+            Some(&bolt_spec),
+        )?
     } else {
         None
     };
@@ -2454,7 +2496,29 @@ fn make_flange(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<
         .to_string());
     }
 
-    let comp_id = lib_ctx.begin_parametric_component(&label)?;
+    let std_code = if std == Standard::Ks { "KS B 1503" } else { "ASME B16.5" };
+    let flg_pn = format!(
+        "FLG-{std_str}-{}-DN{dn}-{}-{}",
+        spec.rating,
+        ftype.to_uppercase(),
+        facing.to_uppercase()
+    );
+    let flg_desc = format!(
+        "Flange {std_str} {} DN{dn} {}-{} ({std_code})",
+        spec.rating,
+        ftype.to_uppercase(),
+        facing.to_uppercase()
+    );
+    let bolt_spec = spec.bolt_spec_label();
+    let comp_id = lib_ctx.begin_parametric_component_with_bom(
+        &label,
+        &flg_pn,
+        &flg_desc,
+        std_code,
+        tr!("플랜지", "Flange"),
+        None,
+        Some(&bolt_spec),
+    )?;
 
     run_cmd(
         "solid.cylinder",
@@ -2595,6 +2659,11 @@ fn make_flange(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<
 // 4. 표준 형강 (KS H형강 / KS ㄷ형강 / ㄱ형강 / IPE / 정사각관)
 // ============================================================================
 fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<String, PluginError> {
+    // 스케치 직선 또는 3D 바디 직선 모서리가 선택된 경우 해당 경로들을 따라 형강 일괄 생성
+    if let Some(sel) = p.steel_path_selection.as_ref().filter(|s| !s.is_empty()) {
+        return routing::make_steel_along_paths(p, sel, lib_ctx);
+    }
+
     let stype = p.steel_type.as_deref().unwrap_or("hbeam");
     let len = p.steel_length.unwrap_or(1000.0);
     if len <= 0.0 {
@@ -2909,22 +2978,23 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
             invalid_input(
                 "path_selection",
                 tr!(
-                    "플랜지를 부착할 스케치 선분 또는 3D 모서리(배관 끝단 원형 모서리 포함)를 뷰포트에서 선택해 주세요.",
-                    "Please select a sketch curve or 3D body edge (including circular pipe rims) in the viewport to attach the flange."
+                    "플랜지를 부착할 파이프 끝단 면, 파이프 원통면, 3D 모서리 또는 스케치 선분을 뷰포트에서 선택해 주세요.",
+                    "Please select a pipe end face, pipe cylinder face, 3D edge, or sketch curve in the viewport."
                 ),
             )
         })?;
 
-    let resolved = match resolve_path_selection(sel, "path_selection")? {
-        ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
-            sketch,
-            curves: reorder_connected_curves(&curves),
-        },
-        other => other,
-    };
+    let raw_has_face = sel.iter().any(|item| {
+        item.as_object()
+            .and_then(|o| o.get("type").or_else(|| o.get("kind")).and_then(|v| v.as_str()))
+            == Some("face")
+            || item.as_object().map(|o| o.contains_key("face")).unwrap_or(false)
+    });
+    let picked = resolve_pipe_targets(sel, "path_selection")?;
 
     let std = parse_standard(&p.standard)?;
-    let dn = parse_dn("dn", &p.dn, "50")?;
+    let fallback_dn = parse_dn("dn", &p.dn, "50")?;
+    let auto_dn = p.auto_detect_dn.unwrap_or(true);
     let (ftype_field, ftype) = match std {
         Standard::Ks => ("flange_type_ks", p.flange_type_ks.as_deref().unwrap_or("so")),
         Standard::Asme => ("flange_type_asme", p.flange_type_asme.as_deref().unwrap_or("wn")),
@@ -2934,74 +3004,234 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         Standard::Ks => ("rating_ks", p.rating_ks.as_deref().unwrap_or("10K")),
         Standard::Asme => ("rating_asme", p.rating_asme.as_deref().unwrap_or("CL150")),
     };
-    let fspec = find_flange(std, rating, dn).ok_or_else(|| {
-        invalid_input(
-            rating_field,
-            tr!(format!("선택한 플랜지 규격({std:?} {rating} DN{dn})은 지원되지 않습니다."), format!("Unsupported flange spec ({std:?} {rating} DN{dn}).")),
-        )
-    })?;
-    if ftype == "so" && (fspec.y_so.is_none() || fspec.bore_so.is_none()) {
-        return Err(invalid_input(
-            ftype_field,
-            tr!(format!("{rating} DN{dn} 규격은 Slip-On(SO) 형식이 존재하지 않습니다."), format!("Slip-On (SO) flange is not available for {rating} DN{dn}.")),
-        ));
-    }
-    if ftype == "wn" && (fspec.y_wn.is_none() || fspec.bore_wn.is_none()) {
-        return Err(invalid_input(
-            ftype_field,
-            tr!(format!("{rating} DN{dn} 규격은 Weld Neck(WN) 데이터가 없습니다."), format!("Weld Neck (WN) data is not available for {rating} DN{dn}.")),
-        ));
-    }
 
-    let pipe_id = find_pipe_default(std, dn).map(|ps| ps.id()).unwrap_or(dn as f64);
     let pos = p.attach_position.as_deref().unwrap_or("end");
     let user_off = p.flange_offset.unwrap_or(0.0);
     let flip = if p.flip_direction.unwrap_or(false) { -1.0 } else { 1.0 };
     let pair = p.pair_mating_flange.unwrap_or(false);
+    let include_gasket = p.include_gasket.unwrap_or(false);
     let gap = p.gasket_gap.unwrap_or(3.0).max(0.0);
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
 
+    // (anchor, inward_sign, tag, detected_diam_mm)
+    let mut targets: Vec<(PathAnchor, f64, String, Option<f64>)> = Vec::new();
+    let mut mode_tag = "edge_path";
+    let mut first_rim_diam: Option<f64> = None;
+
+    for (idx, t) in picked.into_iter().enumerate() {
+        match t {
+            PipePickTarget::PipeEnd {
+                origin,
+                outward_normal,
+                detected_diameter_mm,
+                ..
+            } => {
+                if first_rim_diam.is_none() {
+                    first_rim_diam = detected_diameter_mm;
+                }
+                mode_tag = if raw_has_face { "pipe_end" } else { "edge_path" };
+                let tag = if idx == 0 {
+                    "End".to_string()
+                } else {
+                    format!("End{}", idx + 1)
+                };
+                targets.push((
+                    PathAnchor::OriginNormal {
+                        origin,
+                        normal: outward_normal,
+                    },
+                    -flip,
+                    tag,
+                    detected_diameter_mm,
+                ));
+            }
+            PipePickTarget::PipeCylinder {
+                axis_dir,
+                detected_diameter_mm,
+                click_on_axis,
+                seg_start,
+                seg_end,
+                ..
+            } => {
+                if first_rim_diam.is_none() {
+                    first_rim_diam = Some(detected_diameter_mm);
+                }
+                mode_tag = if raw_has_face { "pipe_cylinder" } else { "edge_path" };
+                let neg_axis = [-axis_dir[0], -axis_dir[1], -axis_dir[2]];
+                match pos {
+                    "start" => targets.push((
+                        PathAnchor::OriginNormal {
+                            origin: seg_start,
+                            normal: neg_axis,
+                        },
+                        -flip,
+                        "Start".to_string(),
+                        Some(detected_diameter_mm),
+                    )),
+                    "both" => {
+                        targets.push((
+                            PathAnchor::OriginNormal {
+                                origin: seg_start,
+                                normal: neg_axis,
+                            },
+                            -flip,
+                            "Start".to_string(),
+                            Some(detected_diameter_mm),
+                        ));
+                        targets.push((
+                            PathAnchor::OriginNormal {
+                                origin: seg_end,
+                                normal: axis_dir,
+                            },
+                            -flip,
+                            "End".to_string(),
+                            Some(detected_diameter_mm),
+                        ));
+                    }
+                    "mid" => {
+                        let mid_pt = scale3(add3(seg_start, seg_end), 0.5);
+                        targets.push((
+                            PathAnchor::OriginNormal {
+                                origin: mid_pt,
+                                normal: axis_dir,
+                            },
+                            flip,
+                            "Mid".to_string(),
+                            Some(detected_diameter_mm),
+                        ));
+                    }
+                    "click" => targets.push((
+                        PathAnchor::OriginNormal {
+                            origin: click_on_axis,
+                            normal: axis_dir,
+                        },
+                        flip,
+                        "Click".to_string(),
+                        Some(detected_diameter_mm),
+                    )),
+                    "custom_t" => {
+                        let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
+                        let pt = add3(seg_start, scale3(sub3(seg_end, seg_start), tratio));
+                        targets.push((
+                            PathAnchor::OriginNormal {
+                                origin: pt,
+                                normal: axis_dir,
+                            },
+                            flip,
+                            "Custom".to_string(),
+                            Some(detected_diameter_mm),
+                        ));
+                    }
+                    _ => {
+                        // 기본값("end"): 클릭한 위치에서 더 가까운 파이프 끝단에 자동 스냅!
+                        if dist3(click_on_axis, seg_start) < dist3(click_on_axis, seg_end) {
+                            targets.push((
+                                PathAnchor::OriginNormal {
+                                    origin: seg_start,
+                                    normal: neg_axis,
+                                },
+                                -flip,
+                                "NearEnd".to_string(),
+                                Some(detected_diameter_mm),
+                            ));
+                        } else {
+                            targets.push((
+                                PathAnchor::OriginNormal {
+                                    origin: seg_end,
+                                    normal: axis_dir,
+                                },
+                                -flip,
+                                "NearEnd".to_string(),
+                                Some(detected_diameter_mm),
+                            ));
+                        }
+                    }
+                }
+            }
+            PipePickTarget::Path(raw_path) => {
+                let resolved = match raw_path {
+                    ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
+                        sketch,
+                        curves: reorder_connected_curves(&curves),
+                    },
+                    other => other,
+                };
+                mode_tag = resolved.mode_tag();
+                match pos {
+                    "start" => {
+                        let (a, inward) = resolved.start_anchor();
+                        targets.push((a, inward * flip, "Start".to_string(), None));
+                    }
+                    "both" => {
+                        let (sa, s_inward) = resolved.start_anchor();
+                        let (ea, e_inward) = resolved.end_anchor();
+                        targets.push((sa, s_inward * flip, "Start".to_string(), None));
+                        targets.push((ea, e_inward * flip, "End".to_string(), None));
+                    }
+                    "mid" => {
+                        let (a, dir) = resolved.mid_anchor();
+                        targets.push((a, dir * flip, "Mid".to_string(), None));
+                    }
+                    "custom_t" => {
+                        let t_ratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
+                        let (a, dir) = resolved.custom_anchor(t_ratio);
+                        targets.push((a, dir * flip, "Custom".to_string(), None));
+                    }
+                    _ => {
+                        let (a, inward) = resolved.end_anchor();
+                        targets.push((a, inward * flip, "End".to_string(), None));
+                    }
+                }
+            }
+        }
+    }
+
     let mut created_bodies: Vec<String> = Vec::new();
-    let mut targets: Vec<(PathAnchor, f64, &str)> = Vec::new();
-    let mut rim_diameter_mm: Option<f64> = None;
+    let mut resolved_dns: Vec<u16> = Vec::new();
 
-    if let Some((body, edge)) = resolved.single_circular_edge() {
-        if let Some((rim_anchor, diam)) = resolve_circular_edge_rim(body, edge) {
-            rim_diameter_mm = Some(diam);
-            // 외향 법선 기준: 플랜지 가스켓 면을 끝단에 맞추고 허브가 파이프 안쪽(-normal)으로 들어가도록 -flip
-            targets.push((rim_anchor, -flip, "Rim"));
+    for (anchor, dir_sign, tag, det_diam) in targets {
+        let dn = if auto_dn {
+            if let Some(d_mm) = det_diam {
+                if let Some((auto_d, kind)) = detect_dn_from_diameter(std, d_mm) {
+                    log::log(
+                        Level::Info,
+                        &tr!(
+                            format!("파이프 {kind} Ø{d_mm:.1}mm 감지 → DN{auto_d} 플랜지 자동 적용"),
+                            format!("Detected pipe {kind} Ø{d_mm:.1}mm → auto-selected DN{auto_d} flange")
+                        ),
+                    );
+                    auto_d
+                } else {
+                    fallback_dn
+                }
+            } else {
+                fallback_dn
+            }
+        } else {
+            fallback_dn
+        };
+        resolved_dns.push(dn);
+
+        let fspec = find_flange(std, rating, dn).ok_or_else(|| {
+            invalid_input(
+                rating_field,
+                tr!(format!("선택한 플랜지 규격({std:?} {rating} DN{dn})은 지원되지 않습니다."), format!("Unsupported flange spec ({std:?} {rating} DN{dn}).")),
+            )
+        })?;
+        if ftype == "so" && (fspec.y_so.is_none() || fspec.bore_so.is_none()) {
+            return Err(invalid_input(
+                ftype_field,
+                tr!(format!("{rating} DN{dn} 규격은 Slip-On(SO) 형식이 존재하지 않습니다."), format!("Slip-On (SO) flange is not available for {rating} DN{dn}.")),
+            ));
         }
-    }
-
-    if targets.is_empty() {
-        match pos {
-            "start" => {
-                let (a, inward) = resolved.start_anchor();
-                targets.push((a, inward * flip, "Start"));
-            }
-            "both" => {
-                let (sa, s_inward) = resolved.start_anchor();
-                let (ea, e_inward) = resolved.end_anchor();
-                targets.push((sa, s_inward * flip, "Start"));
-                targets.push((ea, e_inward * flip, "End"));
-            }
-            "mid" => {
-                let (a, dir) = resolved.mid_anchor();
-                targets.push((a, dir * flip, "Mid"));
-            }
-            "custom_t" => {
-                let t = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
-                let (a, dir) = resolved.custom_anchor(t);
-                targets.push((a, dir * flip, "Custom"));
-            }
-            _ => {
-                let (a, inward) = resolved.end_anchor();
-                targets.push((a, inward * flip, "End"));
-            }
+        if ftype == "wn" && (fspec.y_wn.is_none() || fspec.bore_wn.is_none()) {
+            return Err(invalid_input(
+                ftype_field,
+                tr!(format!("{rating} DN{dn} 규격은 Weld Neck(WN) 데이터가 없습니다."), format!("Weld Neck (WN) data is not available for {rating} DN{dn}.")),
+            ));
         }
-    }
+        let pipe_id = find_pipe_default(std, dn).map(|ps| ps.id()).unwrap_or(dn as f64);
 
-    for (anchor, dir_sign, tag) in targets {
         let base_label = format!(
             "Flange {std_str} {rating} DN{dn} {}-{} [{tag}]",
             ftype.to_uppercase(),
@@ -3038,6 +3268,22 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
             )?;
             created_bodies.push(b1);
             created_bodies.push(b2);
+            if include_gasket && gap >= 0.3 {
+                if let Some(gb) = routing::create_ring_gasket(
+                    std,
+                    rating,
+                    dn,
+                    fspec,
+                    pipe_id,
+                    &anchor,
+                    user_off,
+                    gap,
+                    &tag,
+                    lib_ctx,
+                )? {
+                    created_bodies.push(gb);
+                }
+            }
         } else {
             let b = attach_flange_on_path_end(
                 std,
@@ -3054,21 +3300,40 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 lib_ctx,
             )?;
             created_bodies.push(b);
+            if include_gasket && gap >= 0.3 {
+                // 단일 플랜지 가스켓 면 바깥쪽(-dir_sign 방향)에 링 가스켓 부착
+                if let Some(gb) = routing::create_ring_gasket(
+                    std,
+                    rating,
+                    dn,
+                    fspec,
+                    pipe_id,
+                    &anchor,
+                    user_off - dir_sign * (gap * 0.5),
+                    gap,
+                    &tag,
+                    lib_ctx,
+                )? {
+                    created_bodies.push(gb);
+                }
+            }
         }
     }
 
     log::log(
         Level::Info,
-        &tr!(format!("경로 플랜지 부착 완료: {:?} (mode={}, pair={pair}, gap={gap}mm)", created_bodies, resolved.mode_tag()), format!("Attached flange(s) on path: {:?} (mode={}, pair={pair}, gap={gap}mm)", created_bodies, resolved.mode_tag())),
+        &tr!(format!("경로 플랜지 부착 완료: {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={pair}, gasket={include_gasket})", created_bodies), format!("Attached flange(s): {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={pair}, gasket={include_gasket})", created_bodies)),
     );
     Ok(json!({
         "status": "ok",
         "entry": "attach-flange",
-        "mode": resolved.mode_tag(),
-        "circular_rim_diameter_mm": rim_diameter_mm,
+        "mode": mode_tag,
+        "detected_dns": resolved_dns,
+        "circular_rim_diameter_mm": first_rim_diam,
         "material": lib_ctx.material_name(),
         "bodies": created_bodies,
         "pair_mating": pair,
+        "include_gasket": include_gasket,
         "gasket_gap_mm": gap
     })
     .to_string())
@@ -3083,26 +3348,142 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             invalid_input(
                 "path_selection",
                 tr!(
-                    "밸브를 삽입할 스케치 선분 또는 3D 바디 모서리를 뷰포트에서 선택해 주세요.",
-                    "Please select a sketch curve or 3D body edge in the viewport to insert the valve."
+                    "밸브를 삽입할 기존 파이프 원통면, 파이프 끝단 면/원형 모서리, 3D 모서리 또는 스케치 선분을 뷰포트에서 선택해 주세요.",
+                    "Please select an existing pipe cylinder face, pipe end face/rim, 3D edge, or sketch curve in the viewport."
                 ),
             )
         })?;
 
-    let resolved = match resolve_path_selection(sel, "path_selection")? {
-        ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
-            sketch,
-            curves: reorder_connected_curves(&curves),
-        },
-        other => other,
-    };
+    let raw_has_face = sel.iter().any(|item| {
+        item.as_object()
+            .and_then(|o| o.get("type").or_else(|| o.get("kind")).and_then(|v| v.as_str()))
+            == Some("face")
+            || item.as_object().map(|o| o.contains_key("face")).unwrap_or(false)
+    });
+    let picked = resolve_pipe_targets(sel, "path_selection")?;
+    let primary = picked.into_iter().next().ok_or_else(|| {
+        invalid_input(
+            "path_selection",
+            tr!("유효한 밸브 삽입 대상을 찾지 못했습니다.", "No valid target found for valve insertion."),
+        )
+    })?;
 
     let std = parse_standard(&p.standard)?;
-    let dn = parse_dn("dn", &p.dn, "50")?;
+    let fallback_dn = parse_dn("dn", &p.dn, "50")?;
+    let auto_dn = p.auto_detect_dn.unwrap_or(true);
     let vtype = p.valve_type.as_deref().unwrap_or("gate");
     let (rating_field, rating) = match std {
         Standard::Ks => ("rating_ks", p.rating_ks.as_deref().unwrap_or("10K")),
         Standard::Asme => ("rating_asme", p.rating_asme.as_deref().unwrap_or("CL150")),
+    };
+    let pos = p.valve_position.as_deref().unwrap_or("mid");
+    let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
+    let stem_angle_deg = p.stem_angle_deg.unwrap_or(0.0);
+    let include_gasket = p.include_gasket.unwrap_or(false);
+
+    struct ValveAnchorPick {
+        anchor: PathAnchor,
+        mode_tag: &'static str,
+        is_rim: bool,
+        detected_diam: Option<f64>,
+        cut_pipe_info: Option<(String, f64)>,
+    }
+    let ValveAnchorPick {
+        anchor,
+        mode_tag,
+        is_rim,
+        detected_diam,
+        cut_pipe_info,
+    } = match primary {
+        PipePickTarget::PipeEnd {
+            origin,
+            outward_normal,
+            detected_diameter_mm,
+            ..
+        } => ValveAnchorPick {
+            anchor: PathAnchor::OriginNormal {
+                origin,
+                normal: outward_normal,
+            },
+            mode_tag: if raw_has_face { "pipe_end" } else { "edge_path" },
+            is_rim: true,
+            detected_diam: detected_diameter_mm,
+            cut_pipe_info: None,
+        },
+        PipePickTarget::PipeCylinder {
+            body,
+            axis_dir,
+            detected_diameter_mm,
+            click_on_axis,
+            seg_start,
+            seg_end,
+        } => {
+            let seg_len = dist3(seg_start, seg_end);
+            let origin = match pos {
+                "start" => seg_start,
+                "end" => seg_end,
+                "click" => click_on_axis,
+                "custom_t" => {
+                    let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
+                    add3(seg_start, scale3(sub3(seg_end, seg_start), tratio))
+                }
+                _ => scale3(add3(seg_start, seg_end), 0.5),
+            };
+            ValveAnchorPick {
+                anchor: PathAnchor::OriginNormal {
+                    origin,
+                    normal: axis_dir,
+                },
+                mode_tag: if raw_has_face { "pipe_cylinder" } else { "edge_path" },
+                is_rim: false,
+                detected_diam: Some(detected_diameter_mm),
+                cut_pipe_info: Some((body, seg_len)),
+            }
+        }
+        PipePickTarget::Path(raw_path) => {
+            let resolved = match raw_path {
+                ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
+                    sketch,
+                    curves: reorder_connected_curves(&curves),
+                },
+                other => other,
+            };
+            let mt = resolved.mode_tag();
+            let a = match pos {
+                "start" => resolved.start_anchor().0,
+                "end" => resolved.end_anchor().0,
+                "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
+                _ => resolved.mid_anchor().0,
+            };
+            ValveAnchorPick {
+                anchor: a,
+                mode_tag: mt,
+                is_rim: false,
+                detected_diam: None,
+                cut_pipe_info: None,
+            }
+        }
+    };
+
+    let dn = if auto_dn {
+        if let Some(d_mm) = detected_diam {
+            if let Some((auto_d, kind)) = detect_dn_from_diameter(std, d_mm) {
+                log::log(
+                    Level::Info,
+                    &tr!(
+                        format!("파이프 {kind} Ø{d_mm:.1}mm 감지 → DN{auto_d} 밸브 자동 적용"),
+                        format!("Detected pipe {kind} Ø{d_mm:.1}mm → auto-selected DN{auto_d} valve")
+                    ),
+                );
+                auto_d
+            } else {
+                fallback_dn
+            }
+        } else {
+            fallback_dn
+        }
+    } else {
+        fallback_dn
     };
 
     let vspec = find_valve(dn).ok_or_else(|| {
@@ -3126,26 +3507,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         _ => vspec.l_gate,
     };
     let half_l = ftf / 2.0;
-    let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
 
-    let (anchor, is_rim) = if let Some((body, edge)) = resolved.single_circular_edge() {
-        if let Some((rim_anchor, _)) = resolve_circular_edge_rim(body, edge) {
-            (rim_anchor, true)
-        } else {
-            (resolved.mid_anchor().0, false)
-        }
-    } else {
-        let pos = p.valve_position.as_deref().unwrap_or("mid");
-        let a = match pos {
-            "start" => resolved.start_anchor().0,
-            "end" => resolved.end_anchor().0,
-            "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
-            _ => resolved.mid_anchor().0,
-        };
-        (a, false)
-    };
-
-    // 원형 배관 끝단 림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 자동으로 외향 반길이+가스켓간격 오프셋 적용
+    // 파이프 끝단 면/림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 외향 반길이+가스켓간격 자동 오프셋
     let v_off = p.valve_offset.unwrap_or(0.0) + if is_rim { half_l + gap } else { 0.0 };
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
     let v_label = format!("Valve {} {std_str} {rating} DN{dn}", vtype.to_uppercase());
@@ -3162,11 +3525,37 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         )?;
         cp
     } else {
-        anchor_plane
+        anchor_plane.clone()
     };
 
     let pipe_od = pspec.od;
     let pipe_id = pspec.id();
+
+    // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브+가스켓 폭만큼 기존 파이프 자동 절단(스풀 분할)
+    let mut pipe_cut_done = false;
+    if p.cut_existing_pipe.unwrap_or(true) {
+        if let Some((ref target_pipe_body, seg_len)) = cut_pipe_info {
+            let cut_span = ftf + 2.0 * gap;
+            if seg_len > cut_span + 6.0 {
+                routing::cut_existing_pipe_for_valve(
+                    target_pipe_body,
+                    &center_plane,
+                    cut_span,
+                    pipe_od + 6.0,
+                    &v_label,
+                )?;
+                pipe_cut_done = true;
+            } else {
+                log::log(
+                    Level::Warn,
+                    &tr!(
+                        format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 밸브 폭({cut_span:.1}mm)보다 짧아 자동 절단을 건너뜁니다."),
+                        format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than valve span ({cut_span:.1}mm).")
+                    ),
+                );
+            }
+        }
+    }
 
     let valve_sc_rel = format!("valves/{vtype}.sc");
     let valve_cfg = format!("{std_str}_{rating}_DN{dn}");
@@ -3174,7 +3563,19 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         lib_ctx.align_to_plane(&item, "XY", &center_plane, false)?;
         item.name
     } else {
-        let comp_id = lib_ctx.begin_parametric_component(&v_label)?;
+        let std_code = if std == Standard::Ks { "KS B 2350" } else { "ASME B16.10" };
+        let v_pn = format!("VLV-{}-{std_str}-{rating}-DN{dn}", vtype.to_uppercase());
+        let v_desc = format!("{v_label} L={ftf:.0}mm ({std_code})");
+        let bolt_spec = fspec.bolt_spec_label();
+        let comp_id = lib_ctx.begin_parametric_component_with_bom(
+            &v_label,
+            &v_pn,
+            &v_desc,
+            std_code,
+            tr!("밸브", "Valve"),
+            None,
+            Some(&bolt_spec),
+        )?;
         let start_pl = format!("{v_label} StartPl");
         run_cmd(
             "construct.plane.offset",
@@ -3427,12 +3828,28 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             }),
         )?;
     }
+    // 5-2) 밸브 조작부(보닛·핸드휠 / 레버 / 점검 커버) 3D 디테일 추가
+    if let Some((a_orig, a_norm)) = resolve_anchor_origin_normal(&anchor, &anchor_plane) {
+        let valve_center = add3(a_orig, scale3(a_norm, v_off));
+        routing::add_valve_operator(
+            vtype,
+            valve_center,
+            a_norm,
+            stem_angle_deg,
+            pipe_od,
+            fspec.od,
+            ftf,
+            &valve_body,
+            &v_label,
+        )?;
+    }
+
     lib_ctx.apply_material_to_body(&valve_body)?;
     lib_ctx.finish_parametric_component(comp_id);
     valve_body
     };
 
-    // 6) 양쪽 상대 파이프 플랜지 자동 부착 (개별 바디 + 가스켓 간격)
+    // 6) 양쪽 상대 파이프 플랜지 (+ 선택 시 가스켓 링 2매) 자동 부착
     let mut created = vec![valve_body.clone()];
     if p.include_mating_flanges.unwrap_or(true) {
         let default_ft = if fspec.y_so.is_some() && fspec.bore_so.is_some() {
@@ -3472,16 +3889,50 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         )?;
         created.push(f_in);
         created.push(f_out);
+
+        if include_gasket && gap >= 0.3 {
+            if let Some(g_in) = routing::create_ring_gasket(
+                std,
+                rating,
+                dn,
+                fspec,
+                pipe_id,
+                &anchor,
+                v_off - half_l - gap * 0.5,
+                gap,
+                "In",
+                lib_ctx,
+            )? {
+                created.push(g_in);
+            }
+            if let Some(g_out) = routing::create_ring_gasket(
+                std,
+                rating,
+                dn,
+                fspec,
+                pipe_id,
+                &anchor,
+                v_off + half_l + gap * 0.5,
+                gap,
+                "Out",
+                lib_ctx,
+            )? {
+                created.push(g_out);
+            }
+        }
     }
 
     log::log(
         Level::Info,
-        &tr!(format!("밸브 삽입 완료: {v_label} (mode={}, L={ftf}mm, bodies={created:?})", resolved.mode_tag()), format!("Inserted valve: {v_label} (mode={}, L={ftf}mm, bodies={created:?})", resolved.mode_tag())),
+        &tr!(format!("밸브 삽입 완료: {v_label} (mode={mode_tag}, dn=DN{dn}, L={ftf}mm, pipe_cut={pipe_cut_done}, bodies={created:?})"), format!("Inserted valve: {v_label} (mode={mode_tag}, dn=DN{dn}, L={ftf}mm, pipe_cut={pipe_cut_done}, bodies={created:?})")),
     );
     Ok(json!({
         "status": "ok",
         "entry": "insert-valve",
-        "mode": resolved.mode_tag(),
+        "mode": mode_tag,
+        "dn": dn,
+        "pipe_cut": pipe_cut_done,
+        "include_gasket": include_gasket,
         "material": lib_ctx.material_name(),
         "valve_type": vtype,
         "face_to_face_mm": ftf,
@@ -3513,6 +3964,7 @@ impl Guest for PipingPlugin {
             "route-pipe" => route_pipe_entry(&p, &mut lib_ctx),
             "attach-flange" => attach_flange_entry(&p, &mut lib_ctx),
             "insert-valve" => insert_valve_entry(&p, &mut lib_ctx),
+            "extend-pipe" => routing::extend_pipe_entry(&p, &mut lib_ctx),
             "make" => match p.category.as_deref().unwrap_or("pipe") {
                 "pipe" => make_pipe(&p, &mut lib_ctx),
                 "fitting" => make_fitting(&p, &mut lib_ctx),

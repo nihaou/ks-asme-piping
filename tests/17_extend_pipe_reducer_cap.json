@@ -1,0 +1,32 @@
+{
+  "entry": "extend-pipe",
+  "description": "Extend ExistingPipe circular end rim with a concentric DN50xDN40 reducer and DN40 exit flange",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "ExistingPipe", "index": 2, "point": [300.0, 30.25, 0.0]}
+    ],
+    "extend_type": "reducer",
+    "reducer_dn2": "40",
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "50",
+    "add_end_flange": true,
+    "material": "carbon_steel",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "reducer",
+        "detected_dns": [50],
+        "material": "Carbon Steel (SPP/A106)"
+      }
+    },
+    "model": {
+      "body_count": 3
+    }
+  }
+}

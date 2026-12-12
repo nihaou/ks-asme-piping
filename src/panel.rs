@@ -152,6 +152,7 @@ pub enum PartKind {
     Pipe,
     Fitting,
     Flange,
+    Gasket,
     Valve,
     Steel,
     Other,
@@ -163,6 +164,7 @@ impl PartKind {
             Self::Pipe => tr_panel!("배관", "Pipe"),
             Self::Fitting => tr_panel!("피팅", "Fitting"),
             Self::Flange => tr_panel!("플랜지", "Flange"),
+            Self::Gasket => tr_panel!("가스켓", "Gasket"),
             Self::Valve => tr_panel!("밸브", "Valve"),
             Self::Steel => tr_panel!("형강", "Steel"),
             Self::Other => tr_panel!("기타", "Part"),
@@ -183,6 +185,8 @@ pub fn classify_body_name(name: &str) -> PartKind {
         || low.contains("angle")
     {
         PartKind::Steel
+    } else if low.contains("gasket") {
+        PartKind::Gasket
     } else if low.contains("flange")
         || low.starts_with("ks_10k")
         || low.starts_with("ks_20k")
@@ -198,6 +202,7 @@ pub fn classify_body_name(name: &str) -> PartKind {
         PartKind::Valve
     } else if low.contains("elbow")
         || low.contains("reducer")
+        || low.contains("cap")
         || low == "tee"
         || low.starts_with("tee ")
         || low.contains(" tee")

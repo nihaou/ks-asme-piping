@@ -1,0 +1,33 @@
+{
+  "entry": "extend-pipe",
+  "description": "Extend ExistingPipe end face with a 90-deg LR elbow turning +Z up and an auto-attached exit flange",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "extend_type": "elbow90",
+    "elbow_radius": "lr",
+    "bend_angle_deg": 0,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "add_end_flange": true,
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "elbow90",
+        "detected_dns": [50],
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 3
+    }
+  }
+}

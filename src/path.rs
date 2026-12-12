@@ -1,11 +1,16 @@
-//! 스케치 선분(`sketch_curve`)과 3D 바디 모서리(`edge`, 원형 끝단 림 포함) 통합 경로 해석 모듈 (v0.3.0)
+//! 스케치 선분(`sketch_curve`), 3D 바디 모서리(`edge`), 파이프 끝단/원통면(`face`) 통합 경로 해석 모듈 (v0.4.0)
 //!
-//! - `resolve_path_selection`: 뷰포트 선택 배열을 `ResolvedPath::Sketch` 또는 `ResolvedPath::Edges`로 정규화합니다.
-//! - `model.edges`를 조회해 선택한 3D 모서리의 정확한 중점·양끝점을 매칭하고,
-//!   다중 모서리 선택 시 클릭 순서와 무관하게 연결 체인 순서 및 방향(`reversed_in_chain`)을 자동 정렬합니다.
-//! - 원형 닫힌 모서리(기존 배관 끝단 림)는 `model.faces`와 교차 검증해 중심점·외향 법선(`OriginNormal`)을 추출합니다.
+//! - `resolve_path_selection`: 배관 라우팅(`route-pipe`)용 스케치 선분 / 3D 모서리 체인 해석 및 자동 정렬.
+//! - `resolve_pipe_targets`: `attach-flange` / `insert-valve` / `extend-pipe`용 통합 피커 해석:
+//!   1) 파이프 끝단 평면(도넛 단면 `face`) 다중 선택 → 중심·외향 법선·파이프 외경(OD) 자동 추출
+//!   2) 파이프 원통 외벽/내벽(`cylinder face`) 선택 → 실제 파이프 중심선·구간 양끝점·클릭 투영점 추출
+//!   3) 파이프 끝단 원형 모서리(`circular edge`) 다중 선택 → 각 림의 중심·외향 법선·직경 추출
+//!   4) 파이프 외벽 심(seam) 직선 모서리 선택 → 외벽 편심 방지를 위해 실제 원통 중심선으로 자동 스냅
+//!   5) 일반 스케치 선분 및 3D 비원형 모서리 → 기존 `ResolvedPath` 그대로 처리
+//! - `resolve_straight_segments`: 형강 경로 배치용 직선 세그먼트(스케치 직선 `sketch.inspect` + 3D 모서리 `model.edges`) 추출.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 use crate::craft::plugin::log::{self, Level};
 use crate::craft::plugin::types::{FieldFailure, PluginError};
@@ -35,11 +40,7 @@ pub struct ResolvedBodyEdge {
     /// `solid.pipe` (`path_edges`) 및 `construct.plane.along_path` (`edge`)에 전달할 모서리 위의 점
     pub point: [f64; 3],
     pub start: Option<[f64; 3]>,
-    pub mid: Option<[f64; 3]>,
     pub end: Option<[f64; 3]>,
-    pub length: Option<f64>,
-    /// 시작점 == 끝점이며 `dist(start, mid) ~= length / PI`인 닫힌 원형 모서리(예: 기존 파이프 끝단 림)
-    pub is_circular: bool,
     /// 다중 모서리 체인에서 이 모서리의 고유 매개변수 방향(`t: 0 -> 1`)이 체인 진행 방향과 반대인지 여부
     pub reversed_in_chain: bool,
 }
@@ -70,11 +71,42 @@ pub enum PathAnchor {
         edge_point: [f64; 3],
         t: f64,
     },
-    /// 원형 끝단 모서리(파이프 림) 등 중심점과 외향 법선으로 직접 정의되는 평면 기준
+    /// 파이프 끝단 면/원형 림/원통 중심선 등 중심점과 법선 벡터로 직접 정의되는 평면 기준
     OriginNormal {
         origin: [f64; 3],
         normal: [f64; 3],
     },
+}
+
+/// `attach-flange`, `insert-valve`, `extend-pipe`에서 인식되는 통합 대상
+#[derive(Debug, Clone)]
+pub enum PipePickTarget {
+    /// 기존 파이프의 끝단 (평면 도넛 단면 `face` 또는 원형 림 `edge`)
+    PipeEnd {
+        origin: [f64; 3],
+        outward_normal: [f64; 3],
+        detected_diameter_mm: Option<f64>,
+    },
+    /// 기존 파이프의 원통 구간 (`cylinder face` 또는 파이프 외벽 심 모서리)
+    PipeCylinder {
+        body: String,
+        axis_dir: [f64; 3],
+        detected_diameter_mm: f64,
+        click_on_axis: [f64; 3],
+        seg_start: [f64; 3],
+        seg_end: [f64; 3],
+    },
+    /// 일반 스케치 선분 또는 비원형 3D 바디 모서리 경로
+    Path(ResolvedPath),
+}
+
+/// 형강 경로 배치용 직선 3D 세그먼트
+#[derive(Debug, Clone)]
+pub struct StraightSegment {
+    pub start: [f64; 3],
+    pub length: f64,
+    pub axis: [f64; 3],
+    pub tag: String,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +116,18 @@ struct ModelEdgeInfo {
     mid: [f64; 3],
     end: [f64; 3],
     length: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ModelFaceInfo {
+    index: usize,
+    surface_type: String,
+    centroid: Option<[f64; 3]>,
+    point: Option<[f64; 3]>,
+    plane_normal: Option<[f64; 3]>,
+    cyl_origin: Option<[f64; 3]>,
+    cyl_axis: Option<[f64; 3]>,
+    cyl_radius: Option<f64>,
 }
 
 fn parse_vec3(v: &Value) -> Option<[f64; 3]> {
@@ -101,28 +145,95 @@ fn parse_vec3(v: &Value) -> Option<[f64; 3]> {
     }
 }
 
-fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+pub fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+
+pub fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+pub fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
-fn norm3(v: [f64; 3]) -> Option<[f64; 3]> {
+pub fn norm3(v: [f64; 3]) -> Option<[f64; 3]> {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if len > 1e-9 {
         Some([v[0] / len, v[1] / len, v[2] / len])
     } else {
         None
     }
+}
+
+fn point_to_line_dist(p: [f64; 3], line_origin: [f64; 3], line_dir: [f64; 3]) -> f64 {
+    let d = sub3(p, line_origin);
+    let proj = scale3(line_dir, dot3(d, line_dir));
+    let perp = sub3(d, proj);
+    (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt()
+}
+
+/// 임의의 단위 법선 벡터 `axis`에 대해 오른손 정규직교 좌표계 `(u, v, n)`을 구성하고,
+/// `axis`를 중심으로 `angle_deg`만큼 회전된 `(u, v, n)`을 반환합니다.
+/// - `angle_deg == 0`일 때: 수평 배관이면 `u`는 월드 `+Z`(위쪽)에 정렬, 수직 배관이면 `+X`에 정렬됩니다.
+pub fn orthonormal_frame(axis: [f64; 3], angle_deg: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let n = norm3(axis).unwrap_or([0.0, 0.0, 1.0]);
+    let world_up = if n[2].abs() < 0.92 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    // u0 = normalize(world_up - (world_up . n) * n)  --> 0°일 때 위쪽(+Z) 방향
+    let u0_raw = sub3(world_up, scale3(n, dot3(world_up, n)));
+    let u0 = norm3(u0_raw).unwrap_or([1.0, 0.0, 0.0]);
+    let v0 = norm3(cross3(n, u0)).unwrap_or([0.0, 1.0, 0.0]);
+
+    let rad = angle_deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let u = add3(scale3(u0, c), scale3(v0, s));
+    let v = add3(scale3(u0, -s), scale3(v0, c));
+    (u, v, n)
+}
+
+/// `origin`과 정규직교 축 `x_dir`, `y_dir`로 정확한 방향의 구성 평면(`name`)을 생성합니다.
+pub fn create_frame_plane(
+    origin: [f64; 3],
+    x_dir: [f64; 3],
+    y_dir: [f64; 3],
+    name: &str,
+) -> Result<(), PluginError> {
+    run_cmd(
+        "construct.plane.offset",
+        json!({
+            "base": {
+                "origin": [origin[0], origin[1], origin[2]],
+                "x_dir": [x_dir[0], x_dir[1], x_dir[2]],
+                "y_dir": [y_dir[0], y_dir[1], y_dir[2]]
+            },
+            "offset": 0.0,
+            "name": name
+        }),
+    )?;
+    Ok(())
 }
 
 fn is_circular_edge_geom(start: [f64; 3], mid: [f64; 3], end: [f64; 3], length: f64) -> bool {
@@ -175,6 +286,53 @@ fn query_model_edges(body: &str) -> Vec<ModelEdgeInfo> {
     out
 }
 
+fn query_model_faces(body: &str) -> Vec<ModelFaceInfo> {
+    let Ok(res) = run_cmd("model.faces", json!({ "body": body })) else {
+        return Vec::new();
+    };
+    let Some(arr) = res.get("faces").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (fallback_idx, f) in arr.iter().enumerate() {
+        let index = f
+            .get("index")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(fallback_idx);
+        let surface_type = f
+            .get("surface_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let centroid = f.get("centroid").and_then(parse_vec3);
+        let point = f.get("point").and_then(parse_vec3);
+        let plane_normal = f
+            .get("plane_normal")
+            .and_then(parse_vec3)
+            .and_then(norm3);
+        let cyl = f.get("cylinder");
+        let cyl_origin = cyl.and_then(|c| c.get("origin")).and_then(parse_vec3);
+        let cyl_axis = cyl
+            .and_then(|c| c.get("axis"))
+            .and_then(parse_vec3)
+            .and_then(norm3);
+        let cyl_radius = cyl.and_then(|c| c.get("radius")).and_then(|v| v.as_f64());
+
+        out.push(ModelFaceInfo {
+            index,
+            surface_type,
+            centroid,
+            point,
+            plane_normal,
+            cyl_origin,
+            cyl_axis,
+            cyl_radius,
+        });
+    }
+    out
+}
+
 fn point_to_segment_dist(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     let ab = sub3(b, a);
     let len2 = dot3(ab, ab);
@@ -208,6 +366,179 @@ fn match_model_edge(
     })
 }
 
+fn match_model_face(
+    picked_index: Option<usize>,
+    picked_point: Option<[f64; 3]>,
+    model_faces: &[ModelFaceInfo],
+) -> Option<&ModelFaceInfo> {
+    if let Some(idx) = picked_index {
+        if let Some(found) = model_faces.iter().find(|f| f.index == idx) {
+            return Some(found);
+        }
+    }
+    let pt = picked_point?;
+    model_faces.iter().min_by(|a, b| {
+        let score = |f: &ModelFaceInfo| -> f64 {
+            if f.surface_type == "plane" {
+                if let (Some(c), Some(n)) = (f.centroid, f.plane_normal) {
+                    let plane_d = dot3(sub3(pt, c), n).abs();
+                    return plane_d * 100.0 + dist3(pt, c);
+                }
+            } else if f.surface_type == "cylinder" {
+                if let (Some(o), Some(ax), Some(r)) = (f.cyl_origin, f.cyl_axis, f.cyl_radius) {
+                    let radial_err = (point_to_line_dist(pt, o, ax) - r).abs();
+                    let cd = f.centroid.map(|c| dist3(pt, c)).unwrap_or(0.0);
+                    return radial_err * 100.0 + cd * 0.1;
+                }
+            }
+            f.point
+                .or(f.centroid)
+                .map(|p| dist3(pt, p))
+                .unwrap_or(f64::INFINITY)
+        };
+        score(a)
+            .partial_cmp(&score(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
+}
+
+/// 동축 원통 면(`cylinder face`)의 직선 구간 시작점·끝점과 외경(OD)을 계산합니다.
+fn resolve_cylinder_segment(
+    body: &str,
+    cyl_origin: [f64; 3],
+    cyl_axis: [f64; 3],
+    cyl_radius: f64,
+    click_pt: Option<[f64; 3]>,
+    faces: &[ModelFaceInfo],
+    edges: &[ModelEdgeInfo],
+) -> PipePickTarget {
+    // 동일 축을 공유하는 원통 면 중 가장 큰 반지름을 외경(OD)으로 사용 (내벽을 클릭한 경우 자동 보정)
+    let mut outer_radius = cyl_radius;
+    for f in faces {
+        if f.surface_type != "cylinder" {
+            continue;
+        }
+        if let (Some(fo), Some(fax), Some(fr)) = (f.cyl_origin, f.cyl_axis, f.cyl_radius) {
+            if dot3(fax, cyl_axis).abs() > 0.995
+                && point_to_line_dist(fo, cyl_origin, cyl_axis) < 0.5
+                && fr > outer_radius
+                && fr <= cyl_radius * 1.6 + 15.0
+            {
+                outer_radius = fr;
+            }
+        }
+    }
+
+    // 축 방향 투영 범위 [t_min, t_max] 산출:
+    // 1) 이 원통 축에 수직이고 중심이 축 위에 있는 평면 끝단 면 + 원통 표면에 접하는 모서리 끝점 수집
+    let mut t_min = f64::INFINITY;
+    let mut t_max = f64::NEG_INFINITY;
+    let r_tol = (outer_radius * 0.15).max(1.5);
+
+    for e in edges {
+        for pt in [e.start, e.mid, e.end] {
+            let rd = point_to_line_dist(pt, cyl_origin, cyl_axis);
+            if (rd - cyl_radius).abs() <= r_tol || (rd - outer_radius).abs() <= r_tol {
+                let t = dot3(sub3(pt, cyl_origin), cyl_axis);
+                if t < t_min {
+                    t_min = t;
+                }
+                if t > t_max {
+                    t_max = t;
+                }
+            }
+        }
+    }
+
+    if !t_min.is_finite() || !t_max.is_finite() || (t_max - t_min) < 1.0 {
+        for f in faces {
+            if f.surface_type == "plane" {
+                if let (Some(c), Some(n)) = (f.centroid, f.plane_normal) {
+                    if dot3(n, cyl_axis).abs() > 0.98
+                        && point_to_line_dist(c, cyl_origin, cyl_axis) <= outer_radius + 2.0
+                    {
+                        let t = dot3(sub3(c, cyl_origin), cyl_axis);
+                        if t < t_min {
+                            t_min = t;
+                        }
+                        if t > t_max {
+                            t_max = t;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !t_min.is_finite() || !t_max.is_finite() || (t_max - t_min) < 1.0 {
+        let fallback_c = click_pt.unwrap_or(cyl_origin);
+        let tc = dot3(sub3(fallback_c, cyl_origin), cyl_axis);
+        t_min = tc - 50.0;
+        t_max = tc + 50.0;
+    }
+
+    let seg_start = add3(cyl_origin, scale3(cyl_axis, t_min));
+    let seg_end = add3(cyl_origin, scale3(cyl_axis, t_max));
+
+    let t_click = click_pt
+        .map(|p| dot3(sub3(p, cyl_origin), cyl_axis).clamp(t_min, t_max))
+        .unwrap_or((t_min + t_max) * 0.5);
+    let click_on_axis = add3(cyl_origin, scale3(cyl_axis, t_click));
+
+    PipePickTarget::PipeCylinder {
+        body: body.to_string(),
+        axis_dir: cyl_axis,
+        detected_diameter_mm: outer_radius * 2.0,
+        click_on_axis,
+        seg_start,
+        seg_end,
+    }
+}
+
+/// 평면 파이프 끝단(`face`)의 중심과 외향 법선에서 동축 인접 원통 외경(OD)을 감지합니다.
+fn detect_diameter_for_planar_end(
+    origin: [f64; 3],
+    normal: [f64; 3],
+    faces: &[ModelFaceInfo],
+    edges: &[ModelEdgeInfo],
+) -> Option<f64> {
+    // 1) 법선과 평행하고 중심축이 origin을 지나는 원통 면 중 최대 외경 탐색
+    let mut best_od: Option<f64> = None;
+    for f in faces {
+        if f.surface_type != "cylinder" {
+            continue;
+        }
+        if let (Some(fo), Some(fax), Some(fr)) = (f.cyl_origin, f.cyl_axis, f.cyl_radius) {
+            if dot3(fax, normal).abs() > 0.99 && point_to_line_dist(origin, fo, fax) < 1.0 {
+                let d = fr * 2.0;
+                if best_od.map(|b| d > b).unwrap_or(true) {
+                    best_od = Some(d);
+                }
+            }
+        }
+    }
+    if best_od.is_some() {
+        return best_od;
+    }
+
+    // 2) 이 평면 위에 놓인 원형 모서리 중 최대 직경 탐색
+    let mut best_circ: Option<f64> = None;
+    for e in edges {
+        if !is_circular_edge_geom(e.start, e.mid, e.end, e.length) {
+            continue;
+        }
+        let d_start = dot3(sub3(e.start, origin), normal).abs();
+        let d_mid = dot3(sub3(e.mid, origin), normal).abs();
+        if d_start <= 0.2 && d_mid <= 0.2 {
+            let diam = e.length / std::f64::consts::PI;
+            if best_circ.map(|b| diam > b).unwrap_or(true) {
+                best_circ = Some(diam);
+            }
+        }
+    }
+    best_circ
+}
+
 /// 연결된 3D 바디 모서리 집합을 꼭짓점 연속성(`tol = 0.15mm`) 기준으로 자동 정렬하고,
 /// 각 모서리의 진행 방향 반전 여부(`reversed_in_chain`)를 계산합니다.
 pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<ResolvedBodyEdge> {
@@ -220,7 +551,6 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
     const TOL: f64 = 0.15;
 
     let n = edges.len();
-    // 각 모서리 끝점의 인접 차수(degree) 계산 → 자유 끝단(degree == 1)이 있으면 거기서 체인을 시작
     let mut start_candidates: Vec<usize> = Vec::new();
     for i in 0..n {
         let (si, ei) = (edges[i].start.unwrap(), edges[i].end.unwrap());
@@ -243,7 +573,6 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
         }
     }
 
-    // 사용자가 첫 번째로 선택한 모서리가 자유 끝단이면 그 모서리를 우선 시작점으로 선택
     let first_idx = if start_candidates.contains(&0) {
         0
     } else if let Some(&cand) = start_candidates.first() {
@@ -255,7 +584,6 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
     let mut used = vec![false; n];
     let mut chain: Vec<ResolvedBodyEdge> = Vec::with_capacity(n);
 
-    // 첫 모서리의 진행 방향 결정: 다른 모서리와 만나는 끝점이 체인의 뒤(exit)가 되도록 배치
     let mut first = edges[first_idx].clone();
     let (fs, fe) = (first.start.unwrap(), first.end.unwrap());
     let mut fs_touches = false;
@@ -277,7 +605,6 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
     used[first_idx] = true;
     chain.push(first);
 
-    // 연결된 다음 모서리를 순차 탐색
     while chain.len() < n {
         let mut found: Option<(usize, bool, [f64; 3])> = None;
         for (j, cand) in edges.iter().enumerate() {
@@ -300,7 +627,6 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
             tail_pt = next_tail;
             chain.push(e);
         } else {
-            // 연결되지 않은 잔여 모서리는 기존 선택 순서대로 이어 붙임
             for (j, cand) in edges.iter().enumerate() {
                 if !used[j] {
                     used[j] = true;
@@ -314,7 +640,7 @@ pub fn order_and_orient_body_edges(edges: Vec<ResolvedBodyEdge>) -> Vec<Resolved
     chain
 }
 
-/// 스케치 선분 선택 및 3D 바디 모서리 선택을 모두 지원하는 통합 파서
+/// 스케치 선분 선택 및 3D 바디 모서리 선택을 모두 지원하는 배관 경로 파서 (`route-pipe`)
 pub fn resolve_path_selection(
     sel: &[Value],
     field: &str,
@@ -335,7 +661,6 @@ pub fn resolve_path_selection(
             .and_then(|v| v.as_str())
             .unwrap_or("");
 
-        // 1) 스케치 선분 판별
         let has_sketch = obj.contains_key("sketch");
         if has_sketch || kind == "external_sketch_curve" || kind == "sketch_curve" {
             let sk = obj.get("sketch").cloned();
@@ -354,8 +679,6 @@ pub fn resolve_path_selection(
             }
         }
 
-        // 2) 3D 바디 모서리 판별: {"type": "edge", "body": "Box", "index": 1, "point": [x,y,z]}
-        //    또는 테스트/CLI용 {"body": "Box", "edge": [x,y,z]} / {"body": "Box", "index": 1}
         let body_opt = obj
             .get("body")
             .and_then(|v| v.as_str())
@@ -370,7 +693,9 @@ pub fn resolve_path_selection(
             .and_then(|v| v.as_u64())
             .map(|n| n as usize);
 
-        if kind == "edge" || (body_opt.is_some() && (edge_pt.is_some() || edge_idx.is_some())) {
+        if kind == "edge"
+            || (kind != "face" && body_opt.is_some() && (edge_pt.is_some() || edge_idx.is_some()))
+        {
             let b = body_opt.ok_or_else(|| {
                 invalid_path_input(
                     field,
@@ -417,16 +742,11 @@ pub fn resolve_path_selection(
 
         for (idx_opt, pt_opt) in raw_edges {
             if let Some(me) = match_model_edge(idx_opt, pt_opt, &model_edges) {
-                let is_circ = is_circular_edge_geom(me.start, me.mid, me.end, me.length);
                 resolved.push(ResolvedBodyEdge {
                     index: Some(me.index),
-                    // 모서리 중점을 사용하면 꼭짓점 근처 클릭 모호성을 완전히 제거할 수 있음
                     point: me.mid,
                     start: Some(me.start),
-                    mid: Some(me.mid),
                     end: Some(me.end),
-                    length: Some(me.length),
-                    is_circular: is_circ,
                     reversed_in_chain: false,
                 });
             } else if let Some(pt) = pt_opt {
@@ -434,10 +754,7 @@ pub fn resolve_path_selection(
                     index: idx_opt,
                     point: pt,
                     start: None,
-                    mid: None,
                     end: None,
-                    length: None,
-                    is_circular: false,
                     reversed_in_chain: false,
                 });
             }
@@ -470,41 +787,33 @@ pub fn resolve_path_selection(
 }
 
 /// 원형 닫힌 모서리(기존 배관 끝단 림)의 중심점·외향 법선·직경을 `model.faces`와 교차 검증해 반환합니다.
-pub fn resolve_circular_edge_rim(
+fn resolve_circular_edge_from_cache(
     body: &str,
-    edge: &ResolvedBodyEdge,
-) -> Option<(PathAnchor, f64)> {
-    if !edge.is_circular {
+    edge: &ModelEdgeInfo,
+    faces: &[ModelFaceInfo],
+) -> Option<([f64; 3], [f64; 3], f64)> {
+    if !is_circular_edge_geom(edge.start, edge.mid, edge.end, edge.length) {
         return None;
     }
-    let start = edge.start?;
-    let mid = edge.mid?;
-    let length = edge.length?;
     let center = [
-        (start[0] + mid[0]) * 0.5,
-        (start[1] + mid[1]) * 0.5,
-        (start[2] + mid[2]) * 0.5,
+        (edge.start[0] + edge.mid[0]) * 0.5,
+        (edge.start[1] + edge.mid[1]) * 0.5,
+        (edge.start[2] + edge.mid[2]) * 0.5,
     ];
-    let diam = length / std::f64::consts::PI;
+    let diam = edge.length / std::f64::consts::PI;
     let radius = diam * 0.5;
-
-    let res = run_cmd("model.faces", json!({ "body": body })).ok()?;
-    let faces = res.get("faces").and_then(|v| v.as_array())?;
 
     // 1순위: 원형 모서리(start, mid)를 포함하는 평면 끝단 면(plane_normal) 탐색
     let mut best_plane: Option<(f64, [f64; 3])> = None;
     for f in faces {
-        if f.get("surface_type").and_then(|v| v.as_str()) != Some("plane") {
+        if f.surface_type != "plane" {
             continue;
         }
-        let Some(n) = f.get("plane_normal").and_then(parse_vec3).and_then(norm3) else {
+        let (Some(n), Some(centroid)) = (f.plane_normal, f.centroid) else {
             continue;
         };
-        let Some(centroid) = f.get("centroid").and_then(parse_vec3) else {
-            continue;
-        };
-        let d_start = dot3(sub3(start, centroid), n).abs();
-        let d_mid = dot3(sub3(mid, centroid), n).abs();
+        let d_start = dot3(sub3(edge.start, centroid), n).abs();
+        let d_mid = dot3(sub3(edge.mid, centroid), n).abs();
         let c_dist = dist3(center, centroid);
         if d_start <= 0.15 && d_mid <= 0.15 && c_dist <= radius * 1.5 + 3.0 {
             let score = d_start + d_mid + c_dist * 0.01;
@@ -515,46 +824,398 @@ pub fn resolve_circular_edge_rim(
     }
 
     if let Some((_, normal)) = best_plane {
+        // 만약 사용자가 파이프 내경(ID) 원형 모서리를 눌렀다면 동일 끝단의 외경(OD)도 함께 확인
+        let mut best_diam = diam;
+        for f in faces {
+            if f.surface_type == "cylinder" {
+                if let (Some(fo), Some(fax), Some(fr)) = (f.cyl_origin, f.cyl_axis, f.cyl_radius) {
+                    if dot3(fax, normal).abs() > 0.99
+                        && point_to_line_dist(center, fo, fax) < 1.0
+                        && fr * 2.0 > best_diam
+                        && fr * 2.0 <= diam * 1.5 + 15.0
+                    {
+                        best_diam = fr * 2.0;
+                    }
+                }
+            }
+        }
         log::log(
             Level::Info,
             &tr_path!(
-                format!("원형 배관 끝단 모서리 감지: {body} (Ø{diam:.1}mm, 중심=({:.1},{:.1},{:.1}), 외향법선=({:.2},{:.2},{:.2}))", center[0], center[1], center[2], normal[0], normal[1], normal[2]),
-                format!("Detected circular pipe rim edge: {body} (Ø{diam:.1}mm, center=({:.1},{:.1},{:.1}), normal=({:.2},{:.2},{:.2}))", center[0], center[1], center[2], normal[0], normal[1], normal[2])
+                format!("원형 배관 끝단 모서리 감지: {body} (Ø{best_diam:.1}mm, 중심=({:.1},{:.1},{:.1}), 외향법선=({:.2},{:.2},{:.2}))", center[0], center[1], center[2], normal[0], normal[1], normal[2]),
+                format!("Detected circular pipe rim edge: {body} (Ø{best_diam:.1}mm, center=({:.1},{:.1},{:.1}), normal=({:.2},{:.2},{:.2}))", center[0], center[1], center[2], normal[0], normal[1], normal[2])
             ),
         );
-        return Some((PathAnchor::OriginNormal { origin: center, normal }, diam));
+        return Some((center, normal, best_diam));
     }
 
     // 2순위: 인접 원통 면(cylinder)의 축 방향을 중심→끝단 외향으로 정렬
     for f in faces {
-        if f.get("surface_type").and_then(|v| v.as_str()) != Some("cylinder") {
+        if f.surface_type != "cylinder" {
             continue;
         }
-        let Some(cyl) = f.get("cylinder") else {
+        let (Some(axis), Some(cyl_r), Some(centroid)) = (f.cyl_axis, f.cyl_radius, f.centroid)
+        else {
             continue;
         };
-        let Some(axis) = cyl.get("axis").and_then(parse_vec3).and_then(norm3) else {
-            continue;
-        };
-        let Some(cyl_r) = cyl.get("radius").and_then(|v| v.as_f64()) else {
-            continue;
-        };
-        if (cyl_r - radius).abs() > 0.3 {
+        if (cyl_r - radius).abs() > 0.35 {
             continue;
         }
-        let Some(centroid) = f.get("centroid").and_then(parse_vec3) else {
-            continue;
-        };
         let out_vec = sub3(center, centroid);
         let normal = if dot3(out_vec, axis) < 0.0 {
             [-axis[0], -axis[1], -axis[2]]
         } else {
             axis
         };
-        return Some((PathAnchor::OriginNormal { origin: center, normal }, diam));
+        return Some((center, normal, diam));
     }
 
     None
+}
+
+/// 파이프 끝단 평면(`face`), 원통 외벽(`face`), 원형 모서리(`edge`), 파이프 심 모서리(`edge`),
+/// 일반 스케치 선분 및 3D 모서리를 모두 통합 해석합니다 (`attach-flange` / `insert-valve` / `extend-pipe`).
+pub fn resolve_pipe_targets(
+    sel: &[Value],
+    field: &str,
+) -> Result<Vec<PipePickTarget>, PluginError> {
+    let mut face_cache: HashMap<String, Vec<ModelFaceInfo>> = HashMap::new();
+    let mut edge_cache: HashMap<String, Vec<ModelEdgeInfo>> = HashMap::new();
+
+    let mut targets: Vec<PipePickTarget> = Vec::new();
+    let mut fallback_items: Vec<Value> = Vec::new();
+
+    for item in sel {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = obj
+            .get("type")
+            .or_else(|| obj.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        // 1) 면 선택 (`face`): 파이프 끝단 도넛 평면 또는 파이프 원통 외벽/내벽
+        if kind == "face" || obj.contains_key("face") {
+            let Some(body) = obj.get("body").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let f_idx = obj
+                .get("index")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let f_pt = obj
+                .get("point")
+                .or_else(|| obj.get("face"))
+                .or_else(|| obj.get("at"))
+                .and_then(parse_vec3);
+
+            let faces = face_cache
+                .entry(body.to_string())
+                .or_insert_with(|| query_model_faces(body))
+                .clone();
+            let edges = edge_cache
+                .entry(body.to_string())
+                .or_insert_with(|| query_model_edges(body))
+                .clone();
+
+            if let Some(matched) = match_model_face(f_idx, f_pt, &faces) {
+                if matched.surface_type == "plane" {
+                    if let (Some(origin), Some(normal)) = (matched.centroid, matched.plane_normal) {
+                        let od = detect_diameter_for_planar_end(origin, normal, &faces, &edges);
+                        log::log(
+                            Level::Info,
+                            &tr_path!(
+                                format!("파이프 끝단 평면 감지: {body} (중심=({:.1},{:.1},{:.1}), 외향법선=({:.2},{:.2},{:.2}), 감지OD={:?})", origin[0], origin[1], origin[2], normal[0], normal[1], normal[2], od),
+                                format!("Detected planar pipe end face: {body} (center=({:.1},{:.1},{:.1}), normal=({:.2},{:.2},{:.2}), detected_od={:?})", origin[0], origin[1], origin[2], normal[0], normal[1], normal[2], od)
+                            ),
+                        );
+                        targets.push(PipePickTarget::PipeEnd {
+                            origin,
+                            outward_normal: normal,
+                            detected_diameter_mm: od,
+                        });
+                        continue;
+                    }
+                } else if matched.surface_type == "cylinder" {
+                    if let (Some(co), Some(cax), Some(cr)) =
+                        (matched.cyl_origin, matched.cyl_axis, matched.cyl_radius)
+                    {
+                        let cyl_target =
+                            resolve_cylinder_segment(body, co, cax, cr, f_pt, &faces, &edges);
+                        if let PipePickTarget::PipeCylinder {
+                            detected_diameter_mm,
+                            click_on_axis,
+                            ..
+                        } = &cyl_target
+                        {
+                            log::log(
+                                Level::Info,
+                                &tr_path!(
+                                    format!("기존 파이프 원통면 감지: {body} (OD={detected_diameter_mm:.1}mm, 중심축=({:.2},{:.2},{:.2}), 클릭축점=({:.1},{:.1},{:.1}))", cax[0], cax[1], cax[2], click_on_axis[0], click_on_axis[1], click_on_axis[2]),
+                                    format!("Detected existing pipe cylinder face: {body} (OD={detected_diameter_mm:.1}mm, axis=({:.2},{:.2},{:.2}), click_axis=({:.1},{:.1},{:.1}))", cax[0], cax[1], cax[2], click_on_axis[0], click_on_axis[1], click_on_axis[2])
+                                ),
+                            );
+                        }
+                        targets.push(cyl_target);
+                        continue;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2) 모서리 선택 (`edge`): 원형 림 다중 선택 또는 파이프 원통 심(seam) 모서리 자동 중심선 스냅
+        let body_opt = obj.get("body").and_then(|v| v.as_str());
+        let has_sketch = obj.contains_key("sketch")
+            || kind == "external_sketch_curve"
+            || kind == "sketch_curve";
+        if !has_sketch && (kind == "edge" || body_opt.is_some()) {
+            if let Some(body) = body_opt {
+                let e_idx = obj
+                    .get("index")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                let e_pt = obj
+                    .get("point")
+                    .or_else(|| obj.get("edge"))
+                    .or_else(|| obj.get("at"))
+                    .and_then(parse_vec3);
+
+                let edges = edge_cache
+                    .entry(body.to_string())
+                    .or_insert_with(|| query_model_edges(body))
+                    .clone();
+                let faces = face_cache
+                    .entry(body.to_string())
+                    .or_insert_with(|| query_model_faces(body))
+                    .clone();
+
+                if let Some(me) = match_model_edge(e_idx, e_pt, &edges) {
+                    // 2-A) 원형 끝단 모서리 (다중 선택 가능!)
+                    if let Some((origin, normal, diam)) =
+                        resolve_circular_edge_from_cache(body, me, &faces)
+                    {
+                        targets.push(PipePickTarget::PipeEnd {
+                            origin,
+                            outward_normal: normal,
+                            detected_diameter_mm: Some(diam),
+                        });
+                        continue;
+                    }
+
+                    // 2-B) 기존 파이프 외벽의 직선 심(seam) 모서리인지 확인 → 중심선으로 자동 스냅!
+                    if let Some(edge_dir) = norm3(sub3(me.end, me.start)) {
+                        let mut matched_cyl: Option<( [f64; 3], [f64; 3], f64 )> = None;
+                        for f in &faces {
+                            if f.surface_type != "cylinder" {
+                                continue;
+                            }
+                            if let (Some(co), Some(cax), Some(cr)) =
+                                (f.cyl_origin, f.cyl_axis, f.cyl_radius)
+                            {
+                                let parallel = dot3(cax, edge_dir).abs() > 0.995;
+                                let on_wall = (point_to_line_dist(me.mid, co, cax) - cr).abs()
+                                    <= 0.35
+                                    && (point_to_line_dist(me.start, co, cax) - cr).abs() <= 0.35;
+                                if parallel && on_wall {
+                                    matched_cyl = Some((co, cax, cr));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some((co, cax, cr)) = matched_cyl {
+                            log::log(
+                                Level::Info,
+                                &tr_path!(
+                                    format!("파이프 외벽 심 모서리 감지 → 중심축으로 자동 정렬: {body} (OD={:.1}mm)", cr * 2.0),
+                                    format!("Detected pipe seam edge → snapped to pipe centerline: {body} (OD={:.1}mm)", cr * 2.0)
+                                ),
+                            );
+                            targets.push(resolve_cylinder_segment(
+                                body,
+                                co,
+                                cax,
+                                cr,
+                                e_pt.or(Some(me.mid)),
+                                &faces,
+                                &edges,
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) 그 외 일반 스케치 선분 / 비원형 3D 바디 모서리(박스 모서리 등)
+        fallback_items.push(item.clone());
+    }
+
+    if !fallback_items.is_empty() {
+        let resolved_path = resolve_path_selection(&fallback_items, field)?;
+        targets.push(PipePickTarget::Path(resolved_path));
+    }
+
+    if targets.is_empty() {
+        return Err(invalid_path_input(
+            field,
+            tr_path!(
+                "선택한 항목에서 파이프 끝단 면, 파이프 원통면, 3D 모서리 또는 스케치 선분을 인식할 수 없습니다.",
+                "Could not recognize a pipe end face, pipe cylinder face, 3D edge, or sketch curve in selection."
+            ),
+        ));
+    }
+
+    Ok(targets)
+}
+
+/// 형강 경로 배치용 직선 세그먼트 추출 (`sketch.inspect` + `model.edges`, 다중 바디/선분 일괄 지원)
+pub fn resolve_straight_segments(
+    sel: &[Value],
+    field: &str,
+) -> Result<Vec<StraightSegment>, PluginError> {
+    let mut edge_cache: HashMap<String, Vec<ModelEdgeInfo>> = HashMap::new();
+    let mut sketch_cache: HashMap<String, Value> = HashMap::new();
+    let mut segments: Vec<StraightSegment> = Vec::new();
+
+    for (idx, item) in sel.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = obj
+            .get("type")
+            .or_else(|| obj.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        // 1) 스케치 직선: `sketch.inspect`로 양 끝점의 실제 3D 월드 좌표(`world`) 추출
+        if obj.contains_key("sketch")
+            || kind == "external_sketch_curve"
+            || kind == "sketch_curve"
+        {
+            let Some(sk_val) = obj.get("sketch") else {
+                continue;
+            };
+            let Some(curve_id) = obj
+                .get("curve")
+                .or_else(|| obj.get("id"))
+                .or_else(|| obj.get("entity"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            let sk_key = sk_val.to_string();
+            let sk_info = sketch_cache
+                .entry(sk_key)
+                .or_insert_with(|| {
+                    run_cmd("sketch.inspect", json!({ "sketch": sk_val })).unwrap_or(Value::Null)
+                })
+                .clone();
+
+            let Some(curves) = sk_info.get("curves").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let Some(points) = sk_info.get("points").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let find_world = |pid: &str| -> Option<[f64; 3]> {
+                points.iter().find_map(|p| {
+                    if p.get("id").and_then(|v| v.as_str()) == Some(pid) {
+                        p.get("world").and_then(parse_vec3)
+                    } else {
+                        None
+                    }
+                })
+            };
+
+            if let Some(c) = curves
+                .iter()
+                .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(curve_id))
+            {
+                let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("line");
+                if ctype != "line" {
+                    return Err(invalid_path_input(
+                        field,
+                        tr_path!(
+                            format!("형강은 직선 경로만 지원합니다(선택한 스케치 선분 `{curve_id}` 유형: {ctype})."),
+                            format!("Steel sections require straight paths (selected curve `{curve_id}` is `{ctype}`).")
+                        ),
+                    ));
+                }
+                let start_pid = c.get("start").and_then(|v| v.as_str());
+                let end_pid = c.get("end").and_then(|v| v.as_str());
+                if let (Some(sp), Some(ep)) = (
+                    start_pid.and_then(find_world),
+                    end_pid.and_then(find_world),
+                ) {
+                    let len = dist3(sp, ep);
+                    if let Some(axis) = norm3(sub3(ep, sp)) {
+                        if len > 0.5 {
+                            segments.push(StraightSegment {
+                                start: sp,
+                                length: len,
+                                axis,
+                                tag: format!("Seg{}", idx + 1),
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2) 3D 바디 직선 모서리 (`model.edges`)
+        if let Some(body) = obj.get("body").and_then(|v| v.as_str()) {
+            let e_idx = obj
+                .get("index")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let e_pt = obj
+                .get("point")
+                .or_else(|| obj.get("edge"))
+                .or_else(|| obj.get("at"))
+                .and_then(parse_vec3);
+
+            let edges = edge_cache
+                .entry(body.to_string())
+                .or_insert_with(|| query_model_edges(body))
+                .clone();
+
+            if let Some(me) = match_model_edge(e_idx, e_pt, &edges) {
+                let chord = dist3(me.start, me.end);
+                if chord < 0.5 || (me.length - chord).abs() > (me.length * 0.02).max(0.5) {
+                    return Err(invalid_path_input(
+                        field,
+                        tr_path!(
+                            "형강 경로 배치는 직선 모서리만 지원합니다. 곡선·원형 모서리 대신 직선 모서리를 선택해 주세요.",
+                            "Steel path placement requires straight edges. Please select straight edges rather than curved/circular edges."
+                        ),
+                    ));
+                }
+                if let Some(axis) = norm3(sub3(me.end, me.start)) {
+                    segments.push(StraightSegment {
+                        start: me.start,
+                        length: chord,
+                        axis,
+                        tag: format!("{body}#{}", idx + 1),
+                    });
+                }
+            }
+        }
+    }
+
+    if segments.is_empty() {
+        return Err(invalid_path_input(
+            field,
+            tr_path!(
+                "선택한 항목에서 직선 스케치 선분 또는 3D 직선 모서리를 찾을 수 없습니다.",
+                "Could not find any straight sketch lines or 3D edges in selection."
+            ),
+        ));
+    }
+
+    Ok(segments)
 }
 
 impl ResolvedPath {
@@ -570,15 +1231,6 @@ impl ResolvedPath {
             Self::Sketch { sketch, .. } => format!("[Sketch {sketch}]"),
             Self::Edges { body, .. } => format!("[Edge {body}]"),
         }
-    }
-
-    pub fn single_circular_edge(&self) -> Option<(&str, &ResolvedBodyEdge)> {
-        if let Self::Edges { body, edges } = self {
-            if edges.len() == 1 && edges[0].is_circular {
-                return Some((body.as_str(), &edges[0]));
-            }
-        }
-        None
     }
 
     /// 경로 시작점 앵커와 경로 내부(+방향) 부호(`inward_sign`) 반환
@@ -814,6 +1466,37 @@ pub fn create_anchor_plane(anchor: &PathAnchor, name: &str) -> Result<(), Plugin
     Ok(())
 }
 
+/// `PathAnchor`의 실제 3D 원점 및 법선 벡터를 구합니다 (`OriginNormal`은 직접 반환,
+/// `SketchCurve`/`BodyEdge`는 `construct.plane.along_path` 이후 생성된 평면이나 `sketch.inspect`로 해석).
+pub fn resolve_anchor_origin_normal(
+    anchor: &PathAnchor,
+    anchor_plane_name: &str,
+) -> Option<([f64; 3], [f64; 3])> {
+    if let PathAnchor::OriginNormal { origin, normal } = anchor {
+        return Some((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
+    }
+    // 임시 스케치 생성 없이? construct.plane.along_path 결과 평면에 빈 스케치를 잠시 열었다 닫는 대신,
+    // BodyEdge / SketchCurve는 `sketch.create` 직후 `sketch.inspect`의 `world_plane`에서 정확한 3D 프레임 추출 가능!
+    let probe_sk = format!("{anchor_plane_name} FrameProbe");
+    if run_cmd("sketch.create", json!({ "plane": anchor_plane_name, "name": probe_sk })).is_ok() {
+        let _ = run_cmd("sketch.finish", json!({}));
+        if let Ok(info) = run_cmd("sketch.inspect", json!({ "sketch": probe_sk })) {
+            let wp = info.get("world_plane").or_else(|| info.get("plane"));
+            if let Some(p) = wp {
+                let origin = p.get("origin").and_then(parse_vec3);
+                let x = p.get("x_dir").and_then(parse_vec3);
+                let y = p.get("y_dir").and_then(parse_vec3);
+                if let (Some(o), Some(xd), Some(yd)) = (origin, x, y) {
+                    if let Some(n) = norm3(cross3(xd, yd)) {
+                        return Some((o, n));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,30 +1506,21 @@ mod tests {
             index: Some(idx),
             point: m,
             start: Some(s),
-            mid: Some(m),
             end: Some(e),
-            length: Some(dist3(s, e)),
-            is_circular: false,
             reversed_in_chain: false,
         }
     }
 
     #[test]
     fn orders_out_of_order_3d_nonplanar_edges_and_marks_reversal() {
-        // GuideBox 3D 체인:
-        // e1: (0,0,100) -> (200,0,100)
-        // e2: (200,0,100) -> (200,150,100)
-        // e4: (200,150,0) -> (200,150,100)  <-- 체인 진행방향(z=100 -> z=0)과 반대!
         let e1 = mk_edge(1, [0.0, 0.0, 100.0], [100.0, 0.0, 100.0], [200.0, 0.0, 100.0]);
         let e2 = mk_edge(2, [200.0, 0.0, 100.0], [200.0, 75.0, 100.0], [200.0, 150.0, 100.0]);
         let e4 = mk_edge(4, [200.0, 150.0, 0.0], [200.0, 150.0, 50.0], [200.0, 150.0, 100.0]);
 
-        // 뒤섞인 클릭 순서: [e1, e4, e2]
         let ordered = order_and_orient_body_edges(vec![e1, e4, e2]);
         assert_eq!(ordered[0].index, Some(1));
         assert_eq!(ordered[1].index, Some(2));
         assert_eq!(ordered[2].index, Some(4));
-
         assert!(!ordered[0].reversed_in_chain);
         assert!(!ordered[1].reversed_in_chain);
         assert!(ordered[2].reversed_in_chain);
@@ -858,14 +1532,12 @@ mod tests {
         let (sa, s_inward) = path.start_anchor();
         let (ea, e_inward) = path.end_anchor();
 
-        // 시작점: e1의 t=0.0, 안쪽=+1.0
         match sa {
             PathAnchor::BodyEdge { t, .. } => assert!((t - 0.0).abs() < 1e-9),
             _ => panic!("expected BodyEdge start"),
         }
         assert!((s_inward - 1.0).abs() < 1e-9);
 
-        // 끝점: 반전된 e4의 t=0.0 (자유단 z=0!), 안쪽=+1.0 (e4의 +Z가 배관 안쪽 z=100을 향함)
         match ea {
             PathAnchor::BodyEdge { t, .. } => assert!((t - 0.0).abs() < 1e-9),
             _ => panic!("expected BodyEdge end"),
@@ -889,5 +1561,18 @@ mod tests {
             [200.0, 0.0, 100.0],
             200.0
         ));
+    }
+
+    #[test]
+    fn orthonormal_frame_is_right_handed_and_rotates() {
+        let (u0, v0, n) = orthonormal_frame([1.0, 0.0, 0.0], 0.0);
+        assert!((u0[2] - 1.0).abs() < 1e-9); // +Z up for horizontal X pipe
+        assert!(dot3(u0, n).abs() < 1e-9);
+        assert!(dot3(v0, n).abs() < 1e-9);
+        assert!(dot3(u0, v0).abs() < 1e-9);
+
+        let (u90, _, _) = orthonormal_frame([1.0, 0.0, 0.0], 90.0);
+        assert!(dot3(u0, u90).abs() < 1e-9);
+        assert!(dot3(u90, n).abs() < 1e-9);
     }
 }

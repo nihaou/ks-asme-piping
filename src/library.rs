@@ -66,6 +66,7 @@ pub enum MaterialPreset {
     Pvc,
     CastIron,
     StructuralSteel,
+    GasketPtfe,
 }
 
 impl MaterialPreset {
@@ -79,6 +80,7 @@ impl MaterialPreset {
             Some("pvc") | Some("upvc") => Some(Self::Pvc),
             Some("cast_iron") | Some("ductile_iron") => Some(Self::CastIron),
             Some("ss400") | Some("ss275") | Some("structural_steel") => Some(Self::StructuralSteel),
+            Some("gasket_ptfe") | Some("ptfe") | Some("epdm") => Some(Self::GasketPtfe),
             _ => None,
         }
     }
@@ -93,6 +95,7 @@ impl MaterialPreset {
             Self::Pvc => "PVC / UPVC",
             Self::CastIron => "Ductile Cast Iron",
             Self::StructuralSteel => "Structural Steel (SS275/SS400)",
+            Self::GasketPtfe => "PTFE / EPDM Gasket",
         }
     }
 
@@ -106,6 +109,7 @@ impl MaterialPreset {
             Self::Pvc => 1.40,
             Self::CastIron => 7.20,
             Self::StructuralSteel => 7.85,
+            Self::GasketPtfe => 2.15,
         }
     }
 
@@ -120,6 +124,7 @@ impl MaterialPreset {
             Self::Pvc => ("#6B7580", 0.00, 0.38, 1.54),
             Self::CastIron => ("#3E4248", 0.72, 0.56, 1.50),
             Self::StructuralSteel => ("#5D656E", 0.82, 0.48, 1.50),
+            Self::GasketPtfe => ("#2B3036", 0.00, 0.65, 1.48),
         }
     }
 }
@@ -200,13 +205,19 @@ impl PipingLibraryContext {
     /// 생성된 바디에 사용자가 선택한 물리 재질(밀도 + PBR 외관)을 적용합니다.
     /// 프리뷰 모드이거나 재질이 기본값(`None`)이면 즉시 건너뜁니다.
     pub fn apply_material_to_body(&mut self, body_name: &str) -> Result<(), PluginError> {
-        if self.is_preview {
-            return Ok(());
-        }
         let Some(mat) = self.material else {
             return Ok(());
         };
-        if body_name.trim().is_empty() {
+        self.apply_preset_material_to_body(body_name, mat)
+    }
+
+    /// 지정된 물리 재질 프리셋(예: 가스켓용 `MaterialPreset::GasketPtfe`)을 바디에 적용합니다.
+    pub fn apply_preset_material_to_body(
+        &mut self,
+        body_name: &str,
+        mat: MaterialPreset,
+    ) -> Result<(), PluginError> {
+        if self.is_preview || body_name.trim().is_empty() {
             return Ok(());
         }
         let mat_name = self.ensure_material_created(mat)?;
@@ -479,6 +490,63 @@ impl PipingLibraryContext {
             .or_else(|| created.get("id").and_then(|v| v.as_u64()));
         if let Some(cid) = comp_id {
             apply_piping_bom_metadata(cid, name, None, None, self.material_name());
+        }
+        self.stats.parametric_subcomps += 1;
+        Ok(comp_id)
+    }
+
+    /// 표준 규격 품번(`part_number`)을 명시 지정해 동일 규격 부품(예: 양단 플랜지, 가스켓, 동일 밸브)이
+    /// SolidCraft 도면 Parts List(`assembly.bom`)에서 자동으로 수량 합산되도록 컴포넌트를 생성합니다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_parametric_component_with_bom(
+        &mut self,
+        comp_name: &str,
+        part_number: &str,
+        description: &str,
+        standard: &str,
+        category: &str,
+        material_override: Option<&str>,
+        bolt_spec: Option<&str>,
+    ) -> Result<Option<u64>, PluginError> {
+        if self.is_preview {
+            return Ok(None);
+        }
+        let subasm = self.ensure_subasm()?;
+        let created = run_cmd(
+            "component.create",
+            json!({
+                "name": comp_name,
+                "parent": subasm.comp_id,
+                "grounded": true,
+                "activate": true,
+            }),
+        )?;
+        let comp_id = created
+            .get("component")
+            .and_then(|v| v.as_u64())
+            .or_else(|| created.get("id").and_then(|v| v.as_u64()));
+        if let Some(cid) = comp_id {
+            let mut props = json!({
+                "standard": standard,
+                "category": category
+            });
+            if let Some(map) = props.as_object_mut() {
+                if let Some(mat) = material_override.or_else(|| self.material_name()) {
+                    map.insert("material".into(), json!(mat));
+                }
+                if let Some(bs) = bolt_spec {
+                    map.insert("bolt_spec".into(), json!(bs));
+                }
+            }
+            let _ = run_cmd(
+                "component.metadata.set",
+                json!({
+                    "component": cid,
+                    "part_number": part_number,
+                    "description": description,
+                    "properties": props
+                }),
+            );
         }
         self.stats.parametric_subcomps += 1;
         Ok(comp_id)

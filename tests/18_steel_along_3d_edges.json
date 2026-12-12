@@ -1,0 +1,30 @@
+{
+  "entry": "make",
+  "description": "Place KS H-Beams along horizontal and vertical 3D GuideBox edges in one batch",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "category": "steel",
+    "steel_type": "hbeam",
+    "hbeam_size": "100x100x6x8",
+    "steel_path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 1, "point": [200.0, 0.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 4, "point": [400.0, 300.0, 125.0]}
+    ],
+    "steel_roll_angle": 0,
+    "material": "ss400",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "steel_path",
+        "segment_count": 2,
+        "material": "Structural Steel (SS275/SS400)"
+      }
+    },
+    "model": {
+      "body_count": 3
+    }
+  }
+}

@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.3.0",
+ "version": "0.4.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "스케치 선분 및 3D 바디 모서리(비평면 체인·배관 끝단 원형 모서리 포함) 배관 라우팅, 경로 플랜지 부착, 밸브 삽입, 원점 단품/형강 생성, 물리 재질(PBR)·실시간 BOM 패널을 지원하는 KS/ASME 배관 플러그인입니다.",
+ "description": "스케치 선분·3D 바디 모서리 배관 라우팅, 파이프 끝단·원통면 플랜지 부착, 기존 파이프 자동 절단 밸브 삽입(핸드휠/레버·가스켓), 끝단 이어 붙이기(직관/엘보/리듀서/캡), 경로 형강 배치 및 실시간 BOM 패널을 지원하는 KS/ASME 배관 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -453,6 +453,27 @@
     }
    ],
    "default": "default"
+  },
+  "pick_pipe_target": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge",
+     "sketch_curve"
+    ]
+   }
+  },
+  "pick_pipe_end": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge"
+    ]
+   }
   }
  },
  "runtime": {
@@ -1297,9 +1318,10 @@
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
-       "$ref": "#/$defs/pick_path",
-       "title": "대상 경로 선택 (스케치 선분 / 3D 모서리 / 배관 끝단 원형 모서리)",
-       "x-solidcraft-section": "1. 부착 경로 및 위치"
+       "$ref": "#/$defs/pick_pipe_target",
+       "title": "대상 선택 (파이프 끝단 면 / 원통면 / 원형 모서리 / 스케치 선분)",
+       "x-solidcraft-section": "1. 부착 경로 및 위치",
+       "description": "기존 파이프의 끝단 면·원형 모서리(다중 선택 가능), 파이프 원통 외벽, 3D 모서리 또는 스케치 선분을 클릭하세요."
       },
       "attach_position": {
        "type": "string",
@@ -1324,6 +1346,10 @@
         {
          "const": "custom_t",
          "title": "사용자 비율 위치 (0~1)"
+        },
+        {
+         "const": "click",
+         "title": "클릭 위치 (파이프 원통면 클릭 지점)"
         }
        ],
        "default": "end"
@@ -1369,11 +1395,22 @@
        "default": 3,
        "unit": "mm"
       },
+      "include_gasket": {
+       "type": "boolean",
+       "title": "가스켓 링 실물 생성 (PTFE/EPDM)",
+       "default": false
+      },
       "standard": {
        "$ref": "#/$defs/std_opt",
        "title": "적용 규격",
        "default": "ks",
        "x-solidcraft-section": "2. 플랜지 규격 및 형식"
+      },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "선택 파이프 외경으로 DN 자동 감지",
+       "description": "기존 파이프의 끝단 면·원형 모서리·원통면을 선택하면 외경(OD)으로 호칭경(DN)을 자동 매칭합니다.",
+       "default": true
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1458,9 +1495,10 @@
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
-       "$ref": "#/$defs/pick_path",
-       "title": "밸브 삽입 경로 선택 (스케치 선분 / 3D 모서리 / 배관 끝단 원형 모서리)",
-       "x-solidcraft-section": "1. 밸브 종류 및 삽입 위치"
+       "$ref": "#/$defs/pick_pipe_target",
+       "title": "대상 선택 (기존 파이프 원통면 / 끝단 면·모서리 / 3D 모서리 / 스케치 선분)",
+       "x-solidcraft-section": "1. 밸브 종류 및 삽입 위치",
+       "description": "이미 생성된 파이프 원통면(자동 스풀 절단 지원), 파이프 끝단 면·모서리, 3D 모서리 또는 스케치 선분을 클릭하세요."
       },
       "valve_type": {
        "type": "string",
@@ -1500,6 +1538,11 @@
        "default": "ks",
        "x-solidcraft-section": "2. 규격 및 상대 플랜지"
       },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "선택 파이프 외경으로 DN 자동 감지",
+       "default": true
+      },
       "dn": {
        "$ref": "#/$defs/dn_opt",
        "title": "호칭경 (DN)",
@@ -1527,6 +1570,10 @@
        "type": "string",
        "title": "밸브 배치 위치",
        "oneOf": [
+        {
+         "const": "click",
+         "title": "클릭 위치 (파이프 원통면 클릭 지점)"
+        },
         {
          "const": "mid",
          "title": "선 중앙 (t=0.5)"
@@ -1565,6 +1612,19 @@
        "default": 0,
        "unit": "mm"
       },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "기존 파이프 자동 절단 (스풀 분할)",
+       "description": "기존 파이프 원통면을 선택해 밸브를 넣을 때 밸브+가스켓 폭만큼 파이프를 자동 절단합니다.",
+       "default": true
+      },
+      "stem_angle_deg": {
+       "type": "number",
+       "title": "핸드휠 / 레버 회전 방향 (deg)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0
+      },
       "include_mating_flanges": {
        "type": "boolean",
        "title": "양쪽 상대 플랜지 자동 부착 (개별 바디)",
@@ -1582,6 +1642,11 @@
        "default": 2,
        "unit": "mm"
       },
+      "include_gasket": {
+       "type": "boolean",
+       "title": "양쪽 가스켓 링 실물 생성 (PTFE/EPDM)",
+       "default": false
+      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "물리 재질 및 외관 (PBR)",
@@ -1595,6 +1660,256 @@
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
      "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "extend-pipe",
+    "kind": "command",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS·ASME 플랜지 부착"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "KS·ASME 플랜지 부착",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "파이프 끝단 이어 붙이기 (직관 · 엘보 · 리듀서 · 캡)",
+     "description": "스케치 없이 기존 파이프 끝단 면 또는 원형 모서리를 클릭해 직관·90°/45° 엘보·리듀서·캡을 연속으로 이어 붙입니다.",
+     "x-solidcraft-icon": "icons/extend_pipe.svg",
+     "x-solidcraft-sections": "collapsible",
+     "required": [
+      "path_selection"
+     ],
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_pipe_end",
+       "minItems": 1,
+       "title": "파이프 끝단 선택 (끝단 평면 / 원형 모서리)",
+       "x-solidcraft-section": "1. 파이프 끝단 및 연장 유형"
+      },
+      "extend_type": {
+       "type": "string",
+       "title": "연장 부재 유형",
+       "oneOf": [
+        {
+         "const": "straight",
+         "title": "직관 연장 (Straight Pipe)",
+         "x-solidcraft-icon": "icons/pipe.svg"
+        },
+        {
+         "const": "elbow90",
+         "title": "90° 엘보 연결 (Elbow 90°)",
+         "x-solidcraft-icon": "icons/elbow90.svg"
+        },
+        {
+         "const": "elbow45",
+         "title": "45° 엘보 연결 (Elbow 45°)",
+         "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "reducer",
+         "title": "동심 리듀서 연결 (Reducer)",
+         "x-solidcraft-icon": "icons/reducer.svg"
+        },
+        {
+         "const": "cap",
+         "title": "엔드 캡 마감 (Pipe Cap)",
+         "x-solidcraft-icon": "icons/flange_bl.svg"
+        }
+       ],
+       "default": "straight"
+      },
+      "straight_length": {
+       "type": "number",
+       "title": "연장 직관 길이 (mm)",
+       "minimum": 2,
+       "maximum": 20000,
+       "default": 500,
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "straight"
+       }
+      },
+      "elbow_radius": {
+       "type": "string",
+       "title": "엘보 곡률 반경",
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "롱 엘보 (LR, 1.5D)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "숏 엘보 (SR, 1.0D)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "elbow90"
+       }
+      },
+      "bend_angle_deg": {
+       "type": "number",
+       "title": "엘보 꺾임 방향각 (deg, 0°=위쪽 +Z)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "elbow90",
+         "elbow45"
+        ]
+       }
+      },
+      "reducer_dn2": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "리듀서 출구 관경 (DN)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "reducer"
+       }
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "적용 규격",
+       "x-solidcraft-section": "2. 구경 · 스케줄 · 끝단 플랜지"
+      },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "선택 파이프 외경으로 DN 자동 감지",
+       "default": true
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "호칭경 (수동 지정 / 폴백 DN)",
+       "default": "50"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS 관종 / 스케줄",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME 스케줄 (B36.10)",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "새 끝단에 표준 플랜지 자동 부착",
+       "default": false,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "straight",
+         "elbow90",
+         "elbow45",
+         "reducer"
+        ]
+       }
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 압력 등급",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 압력 등급",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS 플랜지 형식",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME 플랜지 형식",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "플랜지 페이싱",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "물리 재질 및 외관 (PBR)",
+       "x-solidcraft-section": "3. 재질 및 라이브러리"
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "부품 생성 방식"
+      }
+     }
     }
    },
    {
@@ -2511,6 +2826,26 @@
        "default": 1000,
        "unit": "mm"
       },
+      "steel_path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "경로 선택 (선택 시 스케치 직선 / 3D 모서리 따라 일괄 생성)",
+       "description": "비워두면 원점 Z축으로 생성하고, 직선 스케치 선분이나 3D 모서리를 선택하면 해당 길이·방향 그대로 일괄 생성합니다.",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       }
+      },
+      "steel_roll_angle": {
+       "type": "number",
+       "title": "단면 회전각 (deg)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       }
+      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "물리 재질 및 외관 (PBR)",
@@ -2590,7 +2925,10 @@
    "material.list",
    "material.create",
    "material.assign",
-   "select.set"
+   "select.set",
+   "sketch.line",
+   "sketch.arc.center_point",
+   "sketch.inspect"
   ],
   "limits": {
    "fuel": 50000000000,

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Extend from Pipe End</title>
+  <path d="M8 22L28 22L28 42L8 42Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 22L36 22C42.63 22 48 16.63 48 10L48 8L34 8L34 10C34 12.2 32.2 14 30 14L28 14Z" fill="#236ead" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 22L44 22L44 42L28 42Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M46 32L58 32" fill="none" stroke="#236ead" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M52 26L58 32L52 38" fill="none" stroke="#236ead" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

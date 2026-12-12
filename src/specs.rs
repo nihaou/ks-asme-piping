@@ -884,6 +884,81 @@ pub fn find_pipe_default(std: Standard, dn: u16) -> Option<&'static PipeSpec> {
         .or_else(|| PIPES.iter().find(|p| p.std == std && p.dn == dn))
 }
 
+/// 선택한 기존 파이프의 외경(OD) 또는 내경(ID)에서 가장 근접한 표준 호칭경(DN)을 자동 감지합니다.
+/// 1순위: 현재 규격(`std`)의 외경(OD) 일치 → 2순위: 타 규격의 외경(OD) 일치 → 3순위: 내경(ID) 일치
+pub fn detect_dn_from_diameter(std: Standard, diam_mm: f64) -> Option<(u16, &'static str)> {
+    if !diam_mm.is_finite() || diam_mm < 6.0 || diam_mm > 1500.0 {
+        return None;
+    }
+    let tol_od = (diam_mm * 0.025).max(1.2);
+    let tol_id = (diam_mm * 0.030).max(1.5);
+
+    // 1) 지정 규격의 OD 매칭
+    let mut best_same_od: Option<(f64, u16)> = None;
+    for p in PIPES.iter().filter(|p| p.std == std) {
+        let diff = (p.od - diam_mm).abs();
+        if diff <= tol_od && best_same_od.map(|(d, _)| diff < d).unwrap_or(true) {
+            best_same_od = Some((diff, p.dn));
+        }
+    }
+    if let Some((_, dn)) = best_same_od {
+        return Some((dn, "OD"));
+    }
+
+    // 2) 전체 규격 OD 매칭 (KS↔ASME 외경 미세차 허용)
+    let mut best_any_od: Option<(f64, u16)> = None;
+    for p in PIPES {
+        let diff = (p.od - diam_mm).abs();
+        if diff <= tol_od && best_any_od.map(|(d, _)| diff < d).unwrap_or(true) {
+            best_any_od = Some((diff, p.dn));
+        }
+    }
+    if let Some((_, dn)) = best_any_od {
+        return Some((dn, "OD"));
+    }
+
+    // 3) 파이프 내경(ID) 매칭 (내경 원형 모서리나 내벽 클릭 시)
+    let mut best_id: Option<(f64, u16)> = None;
+    for p in PIPES.iter().filter(|p| p.std == std) {
+        let diff = (p.id() - diam_mm).abs();
+        if diff <= tol_id && best_id.map(|(d, _)| diff < d).unwrap_or(true) {
+            best_id = Some((diff, p.dn));
+        }
+    }
+    best_id.map(|(_, dn)| (dn, "ID"))
+}
+
+impl FlangeSpec {
+    /// 볼트홀 직경과 볼트 수량으로 도면 BOM용 표준 볼트 사양 문자열(예: `"M16 x 4"`)을 산출합니다.
+    pub fn bolt_spec_label(&self) -> String {
+        let d = self.bolt_hole_d;
+        let bolt_size = if d <= 13.5 {
+            "M10"
+        } else if d <= 16.5 {
+            "M12"
+        } else if d <= 20.5 {
+            "M16"
+        } else if d <= 24.0 {
+            "M20"
+        } else if d <= 26.5 {
+            "M22"
+        } else if d <= 29.5 {
+            "M24"
+        } else if d <= 32.5 {
+            "M27"
+        } else if d <= 35.5 {
+            "M30"
+        } else if d <= 39.0 {
+            "M33"
+        } else if d <= 42.5 {
+            "M36"
+        } else {
+            "M42+"
+        };
+        format!("{bolt_size} x {}", self.bolt_qty)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,5 +980,14 @@ mod tests {
         assert!(asme_flange.y_so.is_none());
         let ks_flange = find_flange(Standard::Ks, "20K", 100).unwrap();
         assert_eq!(ks_flange.od, 225.0);
+        assert_eq!(ks_flange.bolt_spec_label(), "M20 x 8");
+    }
+
+    #[test]
+    fn detect_dn_from_pipe_diameters() {
+        assert_eq!(detect_dn_from_diameter(Standard::Ks, 60.5), Some((50, "OD")));
+        assert_eq!(detect_dn_from_diameter(Standard::Ks, 114.3), Some((100, "OD")));
+        assert_eq!(detect_dn_from_diameter(Standard::Ks, 52.9), Some((50, "ID")));
+        assert_eq!(detect_dn_from_diameter(Standard::Asme, 88.9), Some((80, "OD")));
     }
 }

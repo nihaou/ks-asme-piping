@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.3.0",
+ "version": "0.4.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "SolidWorks-style KS/ASME piping plugin supporting sketch curves & 3D body edges (non-planar chains & circular pipe rims), flange attachment, valve insertion, origin parts/structural steel, physical PBR materials, and a live BOM panel.",
+ "description": "KS/ASME piping & steel plugin: sketch/3D-edge routing, pipe end/cylinder flange & auto-splitting valve placement, pipe-end extension, steel-along-path, PBR materials & live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -453,6 +453,27 @@
     }
    ],
    "default": "default"
+  },
+  "pick_pipe_target": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge",
+     "sketch_curve"
+    ]
+   }
+  },
+  "pick_pipe_end": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge"
+    ]
+   }
   }
  },
  "runtime": {
@@ -1297,9 +1318,10 @@
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
-       "$ref": "#/$defs/pick_path",
-       "title": "Select Target Path (Sketch curve / 3D edge / Pipe circular rim)",
-       "x-solidcraft-section": "1. Path & Attachment Position"
+       "$ref": "#/$defs/pick_pipe_target",
+       "title": "Select Target (Pipe End Face / Pipe Cylinder / Rim Edge / Sketch Curve)",
+       "x-solidcraft-section": "1. Path & Attachment Position",
+       "description": "Pick one or more pipe end faces, circular rims, pipe cylinders, 3D edges, or sketch curves."
       },
       "attach_position": {
        "type": "string",
@@ -1324,6 +1346,10 @@
         {
          "const": "custom_t",
          "title": "Custom Ratio Position (0-1)"
+        },
+        {
+         "const": "click",
+         "title": "Click Point (Pipe Cylinder)"
         }
        ],
        "default": "end"
@@ -1369,11 +1395,22 @@
        "default": 3,
        "unit": "mm"
       },
+      "include_gasket": {
+       "type": "boolean",
+       "title": "Create Ring Gasket (PTFE/EPDM)",
+       "default": false
+      },
       "standard": {
        "$ref": "#/$defs/std_opt",
        "title": "Standard",
        "default": "ks",
        "x-solidcraft-section": "2. Flange Spec & Type"
+      },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-detect DN from Pipe OD",
+       "description": "Automatically selects matching nominal size when picking an existing pipe end or cylinder.",
+       "default": true
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1458,9 +1495,10 @@
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
-       "$ref": "#/$defs/pick_path",
-       "title": "Select Valve Path (Sketch curve / 3D edge / Pipe circular rim)",
-       "x-solidcraft-section": "1. Valve Type & Position"
+       "$ref": "#/$defs/pick_pipe_target",
+       "title": "Select Target (Existing Pipe Cylinder / Pipe End / 3D Edge / Sketch Curve)",
+       "x-solidcraft-section": "1. Valve Type & Position",
+       "description": "Pick an existing pipe cylinder (auto-splits pipe), pipe end face/rim, 3D edge, or sketch curve."
       },
       "valve_type": {
        "type": "string",
@@ -1500,6 +1538,11 @@
        "default": "ks",
        "x-solidcraft-section": "2. Standard & Mating Flanges"
       },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-detect DN from Pipe OD",
+       "default": true
+      },
       "dn": {
        "$ref": "#/$defs/dn_opt",
        "title": "Nominal Size (DN)",
@@ -1527,6 +1570,10 @@
        "type": "string",
        "title": "Valve Placement Position",
        "oneOf": [
+        {
+         "const": "click",
+         "title": "Click Point (Pipe Cylinder)"
+        },
         {
          "const": "mid",
          "title": "Curve Center (t=0.5)"
@@ -1565,6 +1612,19 @@
        "default": 0,
        "unit": "mm"
       },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "Auto-cut Existing Pipe (Spool Split)",
+       "description": "Cuts the selected pipe body by valve face-to-face + gasket clearance so there is no overlap.",
+       "default": true
+      },
+      "stem_angle_deg": {
+       "type": "number",
+       "title": "Handwheel / Lever Angle (deg)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0
+      },
       "include_mating_flanges": {
        "type": "boolean",
        "title": "Auto-Attach Mating Flanges (Separate Bodies)",
@@ -1582,6 +1642,11 @@
        "default": 2,
        "unit": "mm"
       },
+      "include_gasket": {
+       "type": "boolean",
+       "title": "Create Ring Gaskets (PTFE/EPDM)",
+       "default": false
+      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "Physical Material & Appearance",
@@ -1595,6 +1660,256 @@
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
      "x-solidcraft-sections": "collapsible"
+    }
+   },
+   {
+    "name": "extend-pipe",
+    "kind": "command",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS/ASME Attach Flange"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "KS/ASME Attach Flange",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "Extend from Pipe End (Straight / Elbow / Reducer / Cap)",
+     "description": "Click existing pipe end face(s) or circular rim(s) to continue routing without creating a sketch.",
+     "x-solidcraft-icon": "icons/extend_pipe.svg",
+     "x-solidcraft-sections": "collapsible",
+     "required": [
+      "path_selection"
+     ],
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_pipe_end",
+       "minItems": 1,
+       "title": "Select Pipe End (End Face / Circular Rim)",
+       "x-solidcraft-section": "1. Pipe End & Extension Type"
+      },
+      "extend_type": {
+       "type": "string",
+       "title": "Extension Type",
+       "oneOf": [
+        {
+         "const": "straight",
+         "title": "Straight Pipe Extension",
+         "x-solidcraft-icon": "icons/pipe.svg"
+        },
+        {
+         "const": "elbow90",
+         "title": "90° Elbow",
+         "x-solidcraft-icon": "icons/elbow90.svg"
+        },
+        {
+         "const": "elbow45",
+         "title": "45° Elbow",
+         "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "reducer",
+         "title": "Concentric Reducer",
+         "x-solidcraft-icon": "icons/reducer.svg"
+        },
+        {
+         "const": "cap",
+         "title": "Pipe End Cap",
+         "x-solidcraft-icon": "icons/flange_bl.svg"
+        }
+       ],
+       "default": "straight"
+      },
+      "straight_length": {
+       "type": "number",
+       "title": "Extension Length (mm)",
+       "minimum": 2,
+       "maximum": 20000,
+       "default": 500,
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "straight"
+       }
+      },
+      "elbow_radius": {
+       "type": "string",
+       "title": "Elbow Bend Radius",
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "Long Radius (LR, 1.5D)",
+         "x-solidcraft-icon": "icons/elbow_lr.svg"
+        },
+        {
+         "const": "sr",
+         "title": "Short Radius (SR, 1.0D)",
+         "x-solidcraft-icon": "icons/elbow_sr.svg"
+        }
+       ],
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "elbow90"
+       }
+      },
+      "bend_angle_deg": {
+       "type": "number",
+       "title": "Bend Direction Angle (deg, 0°=+Z Up)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "elbow90",
+         "elbow45"
+        ]
+       }
+      },
+      "reducer_dn2": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Reducer Outlet Size (DN)",
+       "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "reducer"
+       }
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "x-solidcraft-section": "2. Size & Schedule"
+      },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-detect DN from Pipe End OD",
+       "default": true
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (Fallback/Manual DN)",
+       "default": "50"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Schedule",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "Attach Flange at New Exit End",
+       "default": false,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "straight",
+         "elbow90",
+         "elbow45",
+         "reducer"
+        ]
+       }
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Pressure Rating",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Pressure Class",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS Flange Type",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME Flange Type",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "add_end_flange",
+          "eq": true
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Flange Facing",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "Physical Material & Appearance",
+       "x-solidcraft-section": "3. Material & Library"
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source Mode"
+      }
+     }
     }
    },
    {
@@ -2511,6 +2826,26 @@
        "default": 1000,
        "unit": "mm"
       },
+      "steel_path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "Path Selection (Optional: Sketch Lines / 3D Edges)",
+       "description": "Leave empty to place along Z at origin; pick straight sketch lines or 3D edges to place structural steel along them.",
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       }
+      },
+      "steel_roll_angle": {
+       "type": "number",
+       "title": "Section Roll Angle (deg)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "category",
+        "eq": "steel"
+       }
+      },
       "material": {
        "$ref": "#/$defs/material_opt",
        "title": "Physical Material & Appearance",
@@ -2590,7 +2925,10 @@
    "material.list",
    "material.create",
    "material.assign",
-   "select.set"
+   "select.set",
+   "sketch.line",
+   "sketch.arc.center_point",
+   "sketch.inspect"
   ],
   "limits": {
    "fuel": 50000000000,

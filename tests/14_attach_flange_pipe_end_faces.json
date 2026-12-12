@@ -1,0 +1,33 @@
+{
+  "entry": "attach-flange",
+  "description": "Attach KS 10K SO-RF flanges + PTFE gaskets on BOTH planar end faces of ExistingPipe with automatic DN50 detection",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 2, "point": [0.0, 23.0, -16.0]},
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "include_gasket": true,
+    "gasket_gap": 3.0,
+    "material": "carbon_steel",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "attach-flange",
+        "mode": "pipe_end",
+        "detected_dns": [50, 50],
+        "include_gasket": true,
+        "material": "Carbon Steel (SPP/A106)"
+      }
+    },
+    "model": {
+      "body_count": 5
+    }
+  }
+}
