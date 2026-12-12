@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·형강 라이브러리 & 서브어셈블리 관리 모듈 (v0.2.0)
+//! SolidCraft KS·ASME 배관·형강 라이브러리 & 서브어셈블리·재질 관리 모듈 (v0.3.0)
 //!
 //! 1차 경로 (`LibraryFirst`): `piping-lib/library_index.json`을 `files.read_file`로 사전 확인한 뒤
 //! `grant:piping-lib/...` 패밀리 테이블 `.sc` 파일을 `Piping_Library` 서브어셈블리 아래
@@ -9,7 +9,8 @@
 //! 내부 스케치·돌출 피처를 숨겨 트리 점유를 최소화합니다.
 //!
 //! 모든 생성 컴포넌트에는 SolidCraft v0.61.0 도면 Parts List(`assembly.bom`) 및 표제란용
-//! `part_number`, `description`, `properties`를 `component.metadata.set`으로 자동 기록합니다.
+//! `part_number`, `description`, `properties`를 `component.metadata.set`으로 자동 기록하며,
+//! 사용자가 선택한 배관·형강 재질(`MaterialPreset`)의 물리 밀도와 PBR 외관을 자동 적용합니다.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -55,12 +56,82 @@ pub struct LibraryStats {
     pub permission_fallbacks: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialPreset {
+    CarbonSteel,
+    Sus304,
+    Sus316,
+    Galvanized,
+    Copper,
+    Pvc,
+    CastIron,
+    StructuralSteel,
+}
+
+impl MaterialPreset {
+    pub fn from_opt(s: Option<&str>) -> Option<Self> {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("carbon_steel") | Some("spp") | Some("a106") => Some(Self::CarbonSteel),
+            Some("sus304") | Some("ss304") => Some(Self::Sus304),
+            Some("sus316") | Some("ss316") => Some(Self::Sus316),
+            Some("galvanized") | Some("spp_g") => Some(Self::Galvanized),
+            Some("copper") => Some(Self::Copper),
+            Some("pvc") | Some("upvc") => Some(Self::Pvc),
+            Some("cast_iron") | Some("ductile_iron") => Some(Self::CastIron),
+            Some("ss400") | Some("ss275") | Some("structural_steel") => Some(Self::StructuralSteel),
+            _ => None,
+        }
+    }
+
+    pub fn material_name(self) -> &'static str {
+        match self {
+            Self::CarbonSteel => "Carbon Steel (SPP/A106)",
+            Self::Sus304 => "SUS304",
+            Self::Sus316 => "SUS316",
+            Self::Galvanized => "Galvanized Steel (SPP-G)",
+            Self::Copper => "Copper Pipe",
+            Self::Pvc => "PVC / UPVC",
+            Self::CastIron => "Ductile Cast Iron",
+            Self::StructuralSteel => "Structural Steel (SS275/SS400)",
+        }
+    }
+
+    pub fn density_g_cm3(self) -> f64 {
+        match self {
+            Self::CarbonSteel => 7.85,
+            Self::Sus304 => 7.93,
+            Self::Sus316 => 8.00,
+            Self::Galvanized => 7.85,
+            Self::Copper => 8.96,
+            Self::Pvc => 1.40,
+            Self::CastIron => 7.20,
+            Self::StructuralSteel => 7.85,
+        }
+    }
+
+    pub fn appearance_spec(self) -> (&'static str, f64, f64, f64) {
+        // (color_hex, metallic, roughness, dielectric_ior)
+        match self {
+            Self::CarbonSteel => ("#535A63", 0.85, 0.42, 1.50),
+            Self::Sus304 => ("#CFD6DE", 0.94, 0.24, 1.50),
+            Self::Sus316 => ("#C2CBD5", 0.94, 0.28, 1.50),
+            Self::Galvanized => ("#B7BFC7", 0.78, 0.48, 1.50),
+            Self::Copper => ("#CE7A50", 0.96, 0.22, 1.50),
+            Self::Pvc => ("#6B7580", 0.00, 0.38, 1.54),
+            Self::CastIron => ("#3E4248", 0.72, 0.56, 1.50),
+            Self::StructuralSteel => ("#5D656E", 0.82, 0.48, 1.50),
+        }
+    }
+}
+
 pub struct PipingLibraryContext {
     pub mode: PartSourceMode,
     pub is_preview: bool,
+    pub material: Option<MaterialPreset>,
     pub family_perm_denied: bool,
     family_index_loaded: bool,
     family_index: Option<HashMap<String, HashSet<String>>>,
+    known_materials: Option<HashSet<String>>,
     failed_keys: HashSet<String>,
     subasm: Option<SubAsmRef>,
     placed_cache: HashMap<String, PlacedItem>,
@@ -68,18 +139,85 @@ pub struct PipingLibraryContext {
 }
 
 impl PipingLibraryContext {
-    pub fn new(mode: PartSourceMode, is_preview: bool) -> Self {
+    pub fn new(mode: PartSourceMode, is_preview: bool, material: Option<MaterialPreset>) -> Self {
         Self {
             mode,
             is_preview,
+            material,
             family_perm_denied: false,
             family_index_loaded: false,
             family_index: None,
+            known_materials: None,
             failed_keys: HashSet::new(),
             subasm: None,
             placed_cache: HashMap::new(),
             stats: LibraryStats::default(),
         }
+    }
+
+    pub fn material_name(&self) -> Option<&'static str> {
+        self.material.map(|m| m.material_name())
+    }
+
+    fn ensure_material_created(&mut self, mat: MaterialPreset) -> Result<&'static str, PluginError> {
+        let name = mat.material_name();
+        if self.known_materials.is_none() {
+            let mut set = HashSet::new();
+            if let Ok(list_res) = run_cmd("material.list", json!({})) {
+                if let Some(arr) = list_res.get("materials").and_then(|v| v.as_array()) {
+                    for m in arr {
+                        if let Some(n) = m.get("name").and_then(|v| v.as_str()) {
+                            set.insert(n.to_string());
+                        }
+                    }
+                }
+            }
+            self.known_materials = Some(set);
+        }
+
+        if let Some(ref mut known) = self.known_materials {
+            if !known.contains(name) {
+                let (color, metallic, roughness, ior) = mat.appearance_spec();
+                run_cmd(
+                    "material.create",
+                    json!({
+                        "name": name,
+                        "density_g_cm3": mat.density_g_cm3(),
+                        "color": color,
+                        "pbr": {
+                            "metallic": metallic,
+                            "roughness": roughness,
+                            "dielectric_ior": ior
+                        }
+                    }),
+                )?;
+                known.insert(name.to_string());
+            }
+        }
+        Ok(name)
+    }
+
+    /// 생성된 바디에 사용자가 선택한 물리 재질(밀도 + PBR 외관)을 적용합니다.
+    /// 프리뷰 모드이거나 재질이 기본값(`None`)이면 즉시 건너뜁니다.
+    pub fn apply_material_to_body(&mut self, body_name: &str) -> Result<(), PluginError> {
+        if self.is_preview {
+            return Ok(());
+        }
+        let Some(mat) = self.material else {
+            return Ok(());
+        };
+        if body_name.trim().is_empty() {
+            return Ok(());
+        }
+        let mat_name = self.ensure_material_created(mat)?;
+        run_cmd(
+            "material.assign",
+            json!({
+                "bodies": [body_name],
+                "material": mat_name
+            }),
+        )?;
+        Ok(())
     }
 
     pub fn can_use_family(&self) -> bool {
@@ -273,7 +411,7 @@ impl PipingLibraryContext {
                     self.failed_keys.insert(cache_key);
                     return Ok(None);
                 }
-                apply_piping_bom_metadata(comp_id, inst_name, Some(rel_path), config);
+                apply_piping_bom_metadata(comp_id, inst_name, Some(rel_path), config, self.material_name());
                 let item = PlacedItem {
                     comp_id,
                     path: vec![subasm.occ_id, occ_id],
@@ -340,7 +478,7 @@ impl PipingLibraryContext {
             .and_then(|v| v.as_u64())
             .or_else(|| created.get("id").and_then(|v| v.as_u64()));
         if let Some(cid) = comp_id {
-            apply_piping_bom_metadata(cid, name, None, None);
+            apply_piping_bom_metadata(cid, name, None, None, self.material_name());
         }
         self.stats.parametric_subcomps += 1;
         Ok(comp_id)
@@ -475,21 +613,26 @@ fn apply_piping_bom_metadata(
     name: &str,
     rel_path: Option<&str>,
     config: Option<&str>,
+    material_name: Option<&str>,
 ) {
     if comp_id == 0 {
         return;
     }
     let (pn, desc, std_name, cat_name) = piping_bom_metadata(name, rel_path, config);
+    let mut props = json!({
+        "standard": std_name,
+        "category": cat_name
+    });
+    if let (Some(mat), Some(map)) = (material_name, props.as_object_mut()) {
+        map.insert("material".into(), json!(mat));
+    }
     let _ = run_cmd(
         "component.metadata.set",
         json!({
             "component": comp_id,
             "part_number": pn,
             "description": desc,
-            "properties": {
-                "standard": std_name,
-                "category": cat_name
-            }
+            "properties": props
         }),
     );
 }
@@ -537,5 +680,20 @@ mod tests {
 
         let (_, _, std4, _) = piping_bom_metadata("IPE_200", Some("steel/ipe.sc"), Some("IPE200"));
         assert_eq!(std4, "EN 10034 (IPE)");
+
+        let (pn_e, desc_e, std_e, _) = piping_bom_metadata("Pipe KS DN50 SCHSPP [Edge GuideBox]", None, None);
+        assert_eq!(pn_e, "Pipe-KS-DN50-SCHSPP");
+        assert_eq!(std_e, "KS D 3507 (SPP)");
+        assert!(desc_e.contains("KS D 3507 (SPP)"));
+    }
+
+    #[test]
+    fn material_preset_parsing() {
+        assert_eq!(MaterialPreset::from_opt(None), None);
+        assert_eq!(MaterialPreset::from_opt(Some("default")), None);
+        assert_eq!(MaterialPreset::from_opt(Some("sus304")), Some(MaterialPreset::Sus304));
+        assert_eq!(MaterialPreset::from_opt(Some("carbon_steel")), Some(MaterialPreset::CarbonSteel));
+        assert_eq!(MaterialPreset::from_opt(Some("pvc")), Some(MaterialPreset::Pvc));
+        assert!((MaterialPreset::Sus304.density_g_cm3() - 7.93).abs() < 1e-9);
     }
 }

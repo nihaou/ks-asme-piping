@@ -1,8 +1,9 @@
-//! SolidCraft KS·ASME 배관·형강 도킹 패널 & 실시간 BOM 요약 모듈 (v0.2.0)
+//! SolidCraft KS·ASME 배관·형강 도킹 패널 & 실시간 BOM 요약 모듈 (v0.3.0)
 //!
 //! `ui@0.1` + `design@0.1` (`panel-plugin` 월드)를 구현하며,
 //! `design.changed` 리스너 및 모든 모델링 명령 완료 후 `document.inspect` / `inspect.measure`
-//! 결과를 집계해 도킹 패널(`piping-bom`)의 요약 폼과 BOM 테이블을 갱신한다.
+//! 결과를 집계해 도킹 패널(`piping-bom`)의 요약 폼과 BOM 테이블(재질 포함)을 갱신하고,
+//! 행 클릭 시 `select.set`으로 해당 바디를 3D 뷰포트에서 즉시 강조 선택합니다.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -107,6 +108,11 @@ pub fn describe_declarations() -> Declarations {
                         unit: None,
                     },
                     Column {
+                        key: "material".to_string(),
+                        label: tr_panel!("재질", "Material").to_string(),
+                        unit: None,
+                    },
+                    Column {
                         key: "dims".to_string(),
                         label: tr_panel!("외형 치수 (mm)", "Dimensions (mm)").to_string(),
                         unit: None,
@@ -123,7 +129,7 @@ pub fn describe_declarations() -> Declarations {
                     },
                 ],
                 select: SelectionMode::Single,
-                on_select: None,
+                on_select: Some("select-bom-row".to_string()),
                 on_edit: None,
             }),
         },
@@ -208,6 +214,7 @@ pub fn classify_body_name(name: &str) -> PartKind {
 #[derive(Debug, Clone)]
 pub struct BodyMetric {
     pub name: String,
+    pub material: String,
     pub dims: String,
     pub mass_kg: f64,
     pub volume_cm3: f64,
@@ -217,10 +224,12 @@ pub struct BodyMetric {
 pub struct BomRow {
     pub kind: PartKind,
     pub name: String,
+    pub material: String,
     pub qty: usize,
     pub dims: String,
     pub mass_kg: f64,
     pub volume_cm3: f64,
+    pub raw_body_names: Vec<String>,
 }
 
 pub fn normalize_bom_name(name: &str) -> String {
@@ -231,22 +240,32 @@ pub fn normalize_bom_name(name: &str) -> String {
 }
 
 pub fn aggregate_bom_rows(items: &[BodyMetric]) -> Vec<BomRow> {
-    let mut grouped: BTreeMap<(PartKind, String, String), BomRow> = BTreeMap::new();
+    let mut grouped: BTreeMap<(PartKind, String, String, String), BomRow> = BTreeMap::new();
     for b in items {
         let norm_name = normalize_bom_name(&b.name);
         let kind = classify_body_name(&norm_name);
-        let key = (kind.clone(), norm_name.clone(), b.dims.clone());
+        let mat = if b.material.trim().is_empty() {
+            "Default".to_string()
+        } else {
+            b.material.trim().to_string()
+        };
+        let key = (kind.clone(), norm_name.clone(), mat.clone(), b.dims.clone());
         let entry = grouped.entry(key).or_insert_with(|| BomRow {
             kind,
             name: norm_name,
+            material: mat,
             qty: 0,
             dims: b.dims.clone(),
             mass_kg: 0.0,
             volume_cm3: 0.0,
+            raw_body_names: Vec::new(),
         });
         entry.qty += 1;
         entry.mass_kg += b.mass_kg;
         entry.volume_cm3 += b.volume_cm3;
+        if !entry.raw_body_names.iter().any(|x| x == &b.name) {
+            entry.raw_body_names.push(b.name.clone());
+        }
     }
     grouped.into_values().collect()
 }
@@ -267,6 +286,34 @@ fn format_bbox_dims(body_measure: &Value) -> String {
     "-".to_string()
 }
 
+fn collect_body_metrics(measure_info: &Value) -> Vec<BodyMetric> {
+    let mut metrics = Vec::new();
+    if let Some(bodies) = measure_info.get("bodies").and_then(|v| v.as_array()) {
+        for b in bodies {
+            let name = b
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Body")
+                .to_string();
+            let material = b
+                .get("material")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Default")
+                .to_string();
+            let vol_mm3 = b.get("volume_mm3").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let mass_g = b.get("mass_g").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            metrics.push(BodyMetric {
+                name,
+                material,
+                dims: format_bbox_dims(b),
+                mass_kg: (mass_g / 1000.0).max(0.0),
+                volume_cm3: (vol_mm3 / 1000.0).max(0.0),
+            });
+        }
+    }
+    metrics
+}
+
 /// 현재 열려 있는 도면을 검사/계측해 도킹 BOM 패널 데이터를 갱신하고 JSON 요약을 반환합니다.
 pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
     let token_json = design_state::get_token().ok();
@@ -279,25 +326,7 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
         .unwrap_or("Untitled")
         .to_string();
 
-    let mut metrics = Vec::new();
-    if let Some(bodies) = measure_info.get("bodies").and_then(|v| v.as_array()) {
-        for b in bodies {
-            let name = b
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Body")
-                .to_string();
-            let vol_mm3 = b.get("volume_mm3").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let mass_g = b.get("mass_g").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            metrics.push(BodyMetric {
-                name,
-                dims: format_bbox_dims(b),
-                mass_kg: (mass_g / 1000.0).max(0.0),
-                volume_cm3: (vol_mm3 / 1000.0).max(0.0),
-            });
-        }
-    }
-
+    let metrics = collect_body_metrics(&measure_info);
     let rows = aggregate_bom_rows(&metrics);
     let total_items: usize = rows.iter().map(|r| r.qty).sum();
     let total_mass_kg: f64 = rows.iter().map(|r| r.mass_kg).sum();
@@ -340,6 +369,10 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
             value: UiValue::Integer(row.qty as i64),
         });
         datums.push(Datum {
+            path: format!("/bom/{idx}/material"),
+            value: UiValue::Text(row.material.clone()),
+        });
+        datums.push(Datum {
             path: format!("/bom/{idx}/dims"),
             value: UiValue::Text(row.dims.clone()),
         });
@@ -354,6 +387,7 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
     }
 
     if !is_preview {
+        let _ = ui::clear_data(BOM_PANEL_ID);
         if let Err(e) = ui::set_data(BOM_PANEL_ID, &datums) {
             log::log(
                 Level::Debug,
@@ -374,12 +408,50 @@ pub fn collect_and_update_bom(is_preview: bool) -> Result<Value, PluginError> {
     }))
 }
 
+/// BOM 테이블에서 클릭한 행(`row-N`)에 해당하는 3D 바디들을 뷰포트에서 강조 선택합니다.
+pub fn select_bom_row(row_id: Option<&str>) -> Result<Value, PluginError> {
+    let Some(rid) = row_id.and_then(|s| s.strip_prefix("row-")) else {
+        return Ok(json!({ "status": "ok", "selected": 0 }));
+    };
+    let Ok(idx) = rid.parse::<usize>() else {
+        return Ok(json!({ "status": "ok", "selected": 0 }));
+    };
+
+    let measure_info = run_cmd("inspect.measure", json!({}))?;
+    let metrics = collect_body_metrics(&measure_info);
+    let rows = aggregate_bom_rows(&metrics);
+    let Some(row) = rows.get(idx) else {
+        return Ok(json!({ "status": "ok", "selected": 0 }));
+    };
+
+    let items: Vec<Value> = row
+        .raw_body_names
+        .iter()
+        .map(|name| json!({ "type": "body", "name": name }))
+        .collect();
+    if items.is_empty() {
+        return Ok(json!({ "status": "ok", "selected": 0 }));
+    }
+
+    let sel_res = run_cmd("select.set", json!({ "items": items }))?;
+    let selected = sel_res.get("selected").and_then(|v| v.as_u64()).unwrap_or(0);
+    Ok(json!({
+        "status": "ok",
+        "row": format!("row-{idx}"),
+        "part": row.name,
+        "selected": selected
+    }))
+}
+
 pub fn handle_ui_event(event: UiEvent) -> Result<(), PluginError> {
-    if event.panel == BOM_PANEL_ID
-        && event.event == EventKind::Press
-        && event.path == "refresh-bom"
+    if event.panel == BOM_PANEL_ID && event.event == EventKind::Press && event.path == "refresh-bom"
     {
         let _ = collect_and_update_bom(false)?;
+    } else if event.panel == BOM_PANEL_ID
+        && event.event == EventKind::Select
+        && event.path == "/bom"
+    {
+        let _ = select_bom_row(event.row.as_deref())?;
     }
     Ok(())
 }
@@ -405,18 +477,21 @@ mod tests {
         let items = vec![
             BodyMetric {
                 name: "Flange_KS_10K_SO_RF (Piping_Library:1/ks_10k_so_rf:2)".into(),
+                material: "SUS304".into(),
                 dims: "210.0 x 210.0 x 18.5".into(),
                 mass_kg: 2.869,
                 volume_cm3: 365.4,
             },
             BodyMetric {
                 name: "Flange_KS_10K_SO_RF (Piping_Library:1/ks_10k_so_rf:2)".into(),
+                material: "SUS304".into(),
                 dims: "210.0 x 210.0 x 18.5".into(),
                 mass_kg: 2.869,
                 volume_cm3: 365.4,
             },
             BodyMetric {
                 name: "H-200x200x8x12 L1000".into(),
+                material: "Structural Steel (SS275/SS400)".into(),
                 dims: "200.0 x 200.0 x 1000.0".into(),
                 mass_kg: 49.9,
                 volume_cm3: 6356.7,
@@ -425,6 +500,7 @@ mod tests {
         let rows = aggregate_bom_rows(&items);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].qty, 2);
+        assert_eq!(rows[0].material, "SUS304");
         assert!((rows[0].mass_kg - 5.738).abs() < 1e-6);
         assert_eq!(rows[1].qty, 1);
     }

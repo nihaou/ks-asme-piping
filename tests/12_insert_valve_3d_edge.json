@@ -1,0 +1,31 @@
+{
+  "entry": "insert-valve",
+  "description": "Insert KS 10K DN50 Cast Iron gate valve with mating flanges on a 3D body edge",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 1, "point": [200.0, 0.0, 250.0]}
+    ],
+    "valve_type": "gate",
+    "standard": "ks",
+    "dn": "50",
+    "valve_position": "mid",
+    "include_mating_flanges": true,
+    "material": "cast_iron",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "edge_path",
+        "material": "Ductile Cast Iron",
+        "valve_type": "gate"
+      }
+    },
+    "model": {
+      "body_count": 4
+    }
+  }
+}

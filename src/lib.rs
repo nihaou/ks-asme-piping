@@ -1,10 +1,15 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.2.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.3.0 (craft:plugin@0.2.0)
 
 mod library;
 mod panel;
+mod path;
 mod specs;
 
-use library::{is_preview_mode, PartSourceMode, PipingLibraryContext};
+use library::{is_preview_mode, MaterialPreset, PartSourceMode, PipingLibraryContext};
+use path::{
+    create_anchor_plane, resolve_circular_edge_rim, resolve_path_selection, PathAnchor,
+    ResolvedPath,
+};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -193,6 +198,8 @@ struct UnifiedParams {
     steel_length: Option<f64>,
     #[serde(default)]
     part_source: Option<String>,
+    #[serde(default)]
+    material: Option<String>,
 }
 
 macro_rules! tr {
@@ -615,32 +622,6 @@ fn attach_flange_at_z(
     Ok(())
 }
 
-fn try_extract_sketch_curve(sel: &[Value]) -> Option<(Value, Vec<String>)> {
-    let mut sketch_val: Option<Value> = None;
-    let mut curves: Vec<String> = Vec::new();
-    for item in sel {
-        if let Some(obj) = item.as_object() {
-            let sk = obj.get("sketch").cloned();
-            let cv = obj
-                .get("curve")
-                .or_else(|| obj.get("id"))
-                .or_else(|| obj.get("entity"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            if let (Some(s), Some(c)) = (sk, cv) {
-                if sketch_val.is_none() {
-                    sketch_val = Some(s);
-                }
-                curves.push(c);
-            }
-        }
-    }
-    match (sketch_val, curves.is_empty()) {
-        (Some(s), false) => Some((s, curves)),
-        _ => None,
-    }
-}
-
 fn extract_fillet_arc_id(res: &Value) -> Option<String> {
     for key in ["curve", "arc", "id", "entity", "created_curve"] {
         if let Some(s) = res.get(key).and_then(|v| v.as_str()) {
@@ -920,11 +901,9 @@ fn attach_flange_on_path_end(
     p: &UnifiedParams,
     ftype: &str,
     facing: &str,
-    path_sketch: &Value,
-    curve_id: &str,
-    t_param: f64,     // 0.0 (시작점) ~ 1.0 (끝점)
-    inward_sign: f64, // +1.0 (경로 정방향으로 형성), -1.0 (경로 역방향으로 형성)
-    axial_offset: f64, // 기준점(t_param)에서의 축 방향 오프셋 (mm)
+    anchor: &PathAnchor,
+    inward_sign: f64,  // +1.0 (기준 평면 +Z 방향으로 형성), -1.0 (-Z 방향으로 형성)
+    axial_offset: f64, // 기준 평면에서의 축 방향 오프셋 (mm)
     pipe_id: f64,
     target_body: Option<&str>, // None이면 독립 바디(솔리드웍스 방식)로 생성
     prefix: &str,
@@ -951,14 +930,7 @@ fn attach_flange_on_path_end(
     let plate_h = (z_back - z_rf).max(1.0);
 
     let base_plane = format!("{prefix} BasePlane");
-    run_cmd(
-        "construct.plane.along_path",
-        json!({
-            "path": { "sketch": path_sketch, "curve": curve_id },
-            "t": t_param,
-            "name": base_plane
-        }),
-    )?;
+    create_anchor_plane(anchor, &base_plane)?;
 
     let end_plane = if axial_offset.abs() > 0.05 {
         let ep = format!("{prefix} Plane");
@@ -1270,17 +1242,20 @@ fn attach_flange_on_path_end(
         }),
     )?;
 
+    if target_body.is_none() {
+        lib_ctx.apply_material_to_body(&actual_body)?;
+    }
     lib_ctx.finish_parametric_component(comp_id);
     Ok(actual_body)
 }
 
-/// 두 스케치 직선이 만나는 접합점(t=1.0 기준)에 KS/ASME 규격 매끄러운 원뿔형 동심 레듀샤를 배치합니다.
+/// 두 경로(스케치 직선 또는 3D 모서리)가 만나는 접합점에 KS/ASME 규격 매끄러운 원뿔형 동심 레듀샤를 배치합니다.
 /// - `solid.extrude`의 `taper` 각도 옵션을 사용하여 계단 현상 없이 1회의 테이퍼 돌출로 외경·외벽정리·내경을 처리합니다.
-/// - 기존 24개 평면 / 96개 명령 방식 대비 1~2개 평면 / ~10개 명령으로 미리보기 속도를 대폭 개선했습니다.
+/// - `forward_sign`이 음수(반전된 3D 모서리)일 때도 항상 양수 `distance: h`로 테이퍼 방향 일관성을 유지합니다.
 #[allow(clippy::too_many_arguments)]
 fn attach_reducer_at_junction(
-    path_sketch: &Value,
-    junction_curve: &str,
+    anchor: &PathAnchor,
+    forward_sign: f64,
     od1: f64,
     id1: f64,
     od2: f64,
@@ -1297,24 +1272,23 @@ fn attach_reducer_at_junction(
         _ => -h / 2.0, // "center"
     };
 
-    let base_plane = format!("{prefix} JuncPlane");
-    run_cmd(
-        "construct.plane.along_path",
-        json!({
-            "path": { "sketch": path_sketch, "curve": junction_curve },
-            "t": 1.0,
-            "name": base_plane
-        }),
-    )?;
+    let (actual_offset, r_out_start, r_out_end, r_in_start, r_in_end) = if forward_sign >= 0.0 {
+        (s_start, od1 / 2.0, od2 / 2.0, id1 / 2.0, id2 / 2.0)
+    } else {
+        (-s_start - h, od2 / 2.0, od1 / 2.0, id2 / 2.0, id1 / 2.0)
+    };
 
-    // 시작 평면 (front 모드이면 오프셋 평면 생성 생략하고 base_plane 그대로 재사용)
-    let start_plane = if s_start.abs() > 0.05 {
+    let base_plane = format!("{prefix} JuncPlane");
+    create_anchor_plane(anchor, &base_plane)?;
+
+    // 시작 평면 (오프셋이 0에 가까우면 base_plane 그대로 재사용)
+    let start_plane = if actual_offset.abs() > 0.05 {
         let sp = format!("{prefix} StartPlane");
         run_cmd(
             "construct.plane.offset",
             json!({
                 "base": base_plane,
-                "offset": s_start,
+                "offset": actual_offset,
                 "name": sp
             }),
         )?;
@@ -1323,10 +1297,8 @@ fn attach_reducer_at_junction(
         base_plane.clone()
     };
 
-    let r_out1 = od1 / 2.0;
-    let r_out2 = od2 / 2.0;
     // SolidCraft solid.extrude taper: 양수(+)면 끝단이 커지고, 음수(-)면 끝단이 작아짐
-    let outer_taper_deg = ((r_out2 - r_out1) / h).atan().to_degrees();
+    let outer_taper_deg = ((r_out_end - r_out_start) / h).atan().to_degrees();
     let outer_taper_str = format!("{outer_taper_deg:.4} deg");
 
     // 1) 매끄러운 외경 테이퍼 원뿔대 결합 (1회 extrude)
@@ -1336,7 +1308,7 @@ fn attach_reducer_at_junction(
     )?;
     run_cmd(
         "sketch.circle.center",
-        json!({ "center": [0.0, 0.0], "radius": r_out1 }),
+        json!({ "center": [0.0, 0.0], "radius": r_out_start }),
     )?;
     run_cmd("sketch.finish", json!({}))?;
     run_cmd(
@@ -1378,7 +1350,7 @@ fn attach_reducer_at_junction(
     )?;
     run_cmd(
         "sketch.circle.center",
-        json!({ "center": [0.0, 0.0], "radius": r_out1 }),
+        json!({ "center": [0.0, 0.0], "radius": r_out_start }),
     )?;
     run_cmd("sketch.finish", json!({}))?;
     run_cmd(
@@ -1404,9 +1376,7 @@ fn attach_reducer_at_junction(
 
     // 3) 매끄러운 내경 테이퍼 관통 절삭 (1회 extrude)
     if id1 > 0.1 && id2 > 0.1 {
-        let r_in1 = id1 / 2.0;
-        let r_in2 = id2 / 2.0;
-        let inner_taper_deg = ((r_in2 - r_in1) / h).atan().to_degrees();
+        let inner_taper_deg = ((r_in_end - r_in_start) / h).atan().to_degrees();
         let inner_taper_str = format!("{inner_taper_deg:.4} deg");
 
         run_cmd(
@@ -1415,7 +1385,7 @@ fn attach_reducer_at_junction(
         )?;
         run_cmd(
             "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": r_in1 }),
+            json!({ "center": [0.0, 0.0], "radius": r_in_start }),
         )?;
         run_cmd("sketch.finish", json!({}))?;
         run_cmd(
@@ -1453,391 +1423,409 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
 
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
 
-    // 스케치 선택 모드에서 실제 경로 선이 선택된 경우 SolidCraft 공식 solid.pipe 규격(path_sketch + path)으로 실행
+    // 스케치/3D 모서리 경로 선택 모드: 스케치 선분(path_sketch + path)과 3D 바디 모서리(path_body + path_edges) 모두 지원
     if mode == "sketch" {
         if let Some(sel) = p.path_selection.as_ref().filter(|s| !s.is_empty()) {
             log::log(
                 Level::Info,
                 &tr!(format!("선택된 경로 데이터(path_selection): {}", json!(sel)), format!("Selected path_selection: {}", json!(sel))),
             );
-            if let Some((path_sketch, raw_curves)) = try_extract_sketch_curve(sel) {
-                // 0) 선택 선분 연결 순서 자동 정렬 및 연결부 엘보우(LR/SR/개별 코너) 적용
-                let ordered_raw = reorder_connected_curves(&raw_curves);
-                let close_loop = p.close_loop_elbow.unwrap_or(false) && ordered_raw.len() >= 3;
-                let corner_total = if close_loop {
-                    ordered_raw.len()
-                } else {
-                    ordered_raw.len().saturating_sub(1)
-                };
-                let mut elbow_applied_count = 0usize;
-                let curves = if p.auto_elbow.unwrap_or(false) && ordered_raw.len() >= 2 {
-                    let radii = resolve_corner_radii(p, dn, corner_total);
-                    elbow_applied_count = radii.iter().filter(|r| r.is_some()).count();
-                    apply_elbow_fillets_per_corner(&path_sketch, &ordered_raw, &radii, close_loop)
-                } else {
-                    ordered_raw.clone()
-                };
+            let raw_main = resolve_path_selection(sel, "path_selection")?;
 
-                // 분기(T) 배관 정보 파싱
-                let branch_info = if p.add_branch_tee.unwrap_or(false) {
-                    if let Some(bsel) = p.branch_selection.as_ref().filter(|s| !s.is_empty()) {
-                        if let Some((b_sketch, b_raw_curves)) = try_extract_sketch_curve(bsel) {
-                            let b_dn = match p.branch_dn.as_deref() {
-                                Some("same") | None => dn,
-                                Some(other) => parse_dn("branch_dn", &Some(other.to_string()), "50")?,
-                            };
-                            let b_spec = find_pipe(std, b_dn, sch).ok_or_else(|| {
-                                invalid_input(
-                                    "branch_dn",
-                                    tr!(format!("분기 관경({std:?} DN{b_dn} SCH {sch})이 데이터베이스에 없습니다."), format!("Branch pipe spec ({std:?} DN{b_dn} SCH {sch}) not found in database.")),
-                                )
-                            })?;
-                            let b_ordered = reorder_connected_curves(&b_raw_curves);
-                            let b_curves = if p.auto_elbow.unwrap_or(false) && b_ordered.len() >= 2 {
-                                let b_radii = resolve_corner_radii(p, b_dn, b_ordered.len() - 1);
-                                apply_elbow_fillets_per_corner(&b_sketch, &b_ordered, &b_radii, false)
-                            } else {
-                                b_ordered
-                            };
-                            Some((b_sketch, b_curves, b_dn, b_spec))
-                        } else {
-                            None
-                        }
+            // 0) 스케치 경로인 경우 루트 컴포넌트 활성 상태에서 선분 정렬 및 엘보우 필렛(sketch.fillet) 선행 처리
+            let mut elbow_applied_count = 0usize;
+            let mut close_loop = false;
+            let main_path = match raw_main {
+                ResolvedPath::Sketch { sketch, curves: raw_curves } => {
+                    let ordered_raw = reorder_connected_curves(&raw_curves);
+                    close_loop = p.close_loop_elbow.unwrap_or(false) && ordered_raw.len() >= 3;
+                    let corner_total = if close_loop {
+                        ordered_raw.len()
                     } else {
-                        None
+                        ordered_raw.len().saturating_sub(1)
+                    };
+                    let final_curves = if p.auto_elbow.unwrap_or(false) && ordered_raw.len() >= 2 {
+                        let radii = resolve_corner_radii(p, dn, corner_total);
+                        elbow_applied_count = radii.iter().filter(|r| r.is_some()).count();
+                        apply_elbow_fillets_per_corner(&sketch, &ordered_raw, &radii, close_loop)
+                    } else {
+                        ordered_raw
+                    };
+                    ResolvedPath::Sketch {
+                        sketch,
+                        curves: final_curves,
                     }
+                }
+                ResolvedPath::Edges { body, edges } => {
+                    if p.auto_elbow.unwrap_or(false) && edges.len() >= 2 {
+                        log::log(
+                            Level::Info,
+                            tr!(
+                                "3D 바디 모서리 경로에서는 스케치 자동 엘보우(sketch.fillet)를 생략하고 선택한 모서리 체인을 그대로 따라 배관을 생성합니다.",
+                                "Skipping sketch auto-elbow (sketch.fillet) on 3D body edges; sweeping directly along the selected edge chain."
+                            ),
+                        );
+                    }
+                    ResolvedPath::Edges { body, edges }
+                }
+            };
+
+            // 분기(T) 배관 정보 파싱 (스케치 선분 및 3D 바디 모서리 모두 지원)
+            let branch_info = if p.add_branch_tee.unwrap_or(false) {
+                if let Some(bsel) = p.branch_selection.as_ref().filter(|s| !s.is_empty()) {
+                    let b_raw = resolve_path_selection(bsel, "branch_selection")?;
+                    let b_dn = match p.branch_dn.as_deref() {
+                        Some("same") | None => dn,
+                        Some(other) => parse_dn("branch_dn", &Some(other.to_string()), "50")?,
+                    };
+                    let b_spec = find_pipe(std, b_dn, sch).ok_or_else(|| {
+                        invalid_input(
+                            "branch_dn",
+                            tr!(format!("분기 관경({std:?} DN{b_dn} SCH {sch})이 데이터베이스에 없습니다."), format!("Branch pipe spec ({std:?} DN{b_dn} SCH {sch}) not found in database.")),
+                        )
+                    })?;
+                    let b_path = match b_raw {
+                        ResolvedPath::Sketch { sketch, curves: raw_c } => {
+                            let ordered = reorder_connected_curves(&raw_c);
+                            let curves = if p.auto_elbow.unwrap_or(false) && ordered.len() >= 2 {
+                                let radii = resolve_corner_radii(p, b_dn, ordered.len() - 1);
+                                apply_elbow_fillets_per_corner(&sketch, &ordered, &radii, false)
+                            } else {
+                                ordered
+                            };
+                            ResolvedPath::Sketch { sketch, curves }
+                        }
+                        other => other,
+                    };
+                    Some((b_path, b_dn, b_spec))
                 } else {
                     None
-                };
+                }
+            } else {
+                None
+            };
 
-                // 직선 이경 연결(레듀샤) 정보 파싱
-                let reducer_info = if p.add_reducer.unwrap_or(false) {
-                    if let Some(rsel) = p.reducer_selection.as_ref().filter(|s| !s.is_empty()) {
-                        if let Some((r_sketch, r_raw_curves)) = try_extract_sketch_curve(rsel) {
-                            let r_dn = parse_dn("reducer_dn", &p.reducer_dn, "40")?;
-                            let r_spec = find_pipe(std, r_dn, sch).ok_or_else(|| {
-                                invalid_input(
-                                    "reducer_dn",
-                                    tr!(format!("이경 연결 관경({std:?} DN{r_dn} SCH {sch})이 데이터베이스에 없습니다."), format!("Reducer outlet pipe spec ({std:?} DN{r_dn} SCH {sch}) not found in database.")),
-                                )
-                            })?;
-                            let r_ordered = reorder_connected_curves(&r_raw_curves);
-                            let r_curves = if p.auto_elbow.unwrap_or(false) && r_ordered.len() >= 2 {
-                                let r_radii = resolve_corner_radii(p, r_dn, r_ordered.len() - 1);
-                                apply_elbow_fillets_per_corner(&r_sketch, &r_ordered, &r_radii, false)
+            // 직선 이경 연결(레듀샤) 정보 파싱 (스케치 선분 및 3D 바디 모서리 모두 지원)
+            let reducer_info = if p.add_reducer.unwrap_or(false) {
+                if let Some(rsel) = p.reducer_selection.as_ref().filter(|s| !s.is_empty()) {
+                    let r_raw = resolve_path_selection(rsel, "reducer_selection")?;
+                    let r_dn = parse_dn("reducer_dn", &p.reducer_dn, "40")?;
+                    let r_spec = find_pipe(std, r_dn, sch).ok_or_else(|| {
+                        invalid_input(
+                            "reducer_dn",
+                            tr!(format!("이경 연결 관경({std:?} DN{r_dn} SCH {sch})이 데이터베이스에 없습니다."), format!("Reducer outlet pipe spec ({std:?} DN{r_dn} SCH {sch}) not found in database.")),
+                        )
+                    })?;
+                    let r_path = match r_raw {
+                        ResolvedPath::Sketch { sketch, curves: raw_c } => {
+                            let ordered = reorder_connected_curves(&raw_c);
+                            let curves = if p.auto_elbow.unwrap_or(false) && ordered.len() >= 2 {
+                                let radii = resolve_corner_radii(p, r_dn, ordered.len() - 1);
+                                apply_elbow_fillets_per_corner(&sketch, &ordered, &radii, false)
                             } else {
-                                r_ordered
+                                ordered
                             };
-                            let max_dn = dn.max(r_dn);
-                            let red_h = find_fitting(max_dn).map(|f| f.red_h).unwrap_or(76.0);
-                            let pos_mode = p
-                                .reducer_position
-                                .as_deref()
-                                .unwrap_or("center")
-                                .to_string();
-                            Some((r_sketch, r_curves, r_dn, r_spec, red_h, pos_mode))
-                        } else {
-                            None
+                            ResolvedPath::Sketch { sketch, curves }
                         }
-                    } else {
-                        None
-                    }
+                        other => other,
+                    };
+                    let max_dn = dn.max(r_dn);
+                    let red_h = find_fitting(max_dn).map(|f| f.red_h).unwrap_or(76.0);
+                    let pos_mode = p
+                        .reducer_position
+                        .as_deref()
+                        .unwrap_or("center")
+                        .to_string();
+                    Some((r_path, r_dn, r_spec, red_h, pos_mode))
                 } else {
                     None
-                };
+                }
+            } else {
+                None
+            };
 
-                let req_body = format!("Pipe {std_str} DN{dn} SCH{} [Sketch {}]", spec.sch, path_sketch);
+            let req_body = format!("Pipe {std_str} DN{dn} SCH{} {}", spec.sch, main_path.short_ref_tag());
+            let pipe_comp_label = format!("Pipe {std_str} DN{dn} SCH{}", spec.sch);
 
-                // 1) 본관 외경(OD) 파이프 생성 후 실제 바디명(created_bodies[0]) 확보
-                let pipe_out = run_cmd(
+            // Piping_Library 서브어셈블리 아래 개별 배관 컴포넌트로 생성해 도면 Parts List(assembly.bom) 자동 집계 보장
+            let pipe_comp_id = lib_ctx.begin_parametric_component(&pipe_comp_label)?;
+
+            // 1) 본관 외경(OD) 파이프 생성 후 실제 바디명(created_bodies[0]) 확보
+            let pipe_out = run_cmd(
+                "solid.pipe",
+                main_path.solid_pipe_args(
+                    spec.od,
+                    "new",
+                    None,
+                    &format!("{req_body} Outer"),
+                    Some(&req_body),
+                ),
+            )?;
+            let actual_body = pipe_out
+                .get("created_bodies")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.as_str())
+                .unwrap_or(&req_body)
+                .to_string();
+
+            // 2) T 분기관 외경(OD) 결합 (내경 절삭 전에 먼저 결합해야 T 교차부 내부가 막히지 않음)
+            let mut tee_joined = false;
+            if let Some((ref b_path, b_dn, b_spec)) = branch_info {
+                run_cmd(
                     "solid.pipe",
-                    json!({
-                        "path_sketch": path_sketch,
-                        "path": curves,
-                        "diameter": spec.od,
-                        "operation": "new",
-                        "name": format!("{req_body} Outer"),
-                        "body_name": req_body
-                    }),
+                    b_path.solid_pipe_args(
+                        b_spec.od,
+                        "join",
+                        Some(&[actual_body.as_str()]),
+                        &format!("{actual_body} TeeBranch DN{b_dn} Outer"),
+                        None,
+                    ),
                 )?;
-                let actual_body = pipe_out
-                    .get("created_bodies")
-                    .and_then(|v| v.as_array())
-                    .and_then(|arr| arr.first())
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&req_body)
-                    .to_string();
+                tee_joined = true;
+            }
 
-                // 2) T 분기관 외경(OD) 결합 (내경 절삭 전에 먼저 결합해야 T 교차부 내부가 막히지 않음)
-                let mut tee_joined = false;
-                if let Some((ref b_sketch, ref b_curves, b_dn, b_spec)) = branch_info {
-                    run_cmd(
-                        "solid.pipe",
-                        json!({
-                            "path_sketch": b_sketch,
-                            "path": b_curves,
-                            "diameter": b_spec.od,
-                            "operation": "join",
-                            "targets": [actual_body],
-                            "name": format!("{actual_body} TeeBranch DN{b_dn} Outer")
-                        }),
-                    )?;
-                    tee_joined = true;
-                }
+            // 2-2) 직선 이경 연결 배관 외경(OD2) 결합
+            let mut reducer_joined = false;
+            if let Some((ref r_path, r_dn, r_spec, _, _)) = reducer_info {
+                run_cmd(
+                    "solid.pipe",
+                    r_path.solid_pipe_args(
+                        r_spec.od,
+                        "join",
+                        Some(&[actual_body.as_str()]),
+                        &format!("{actual_body} ReducerPipe DN{r_dn} Outer"),
+                        None,
+                    ),
+                )?;
+                reducer_joined = true;
+            }
 
-                // 2-2) 직선 이경 연결 배관 외경(OD2) 결합
-                let mut reducer_joined = false;
-                if let Some((ref r_sketch, ref r_curves, r_dn, r_spec, _, _)) = reducer_info {
-                    run_cmd(
-                        "solid.pipe",
-                        json!({
-                            "path_sketch": r_sketch,
-                            "path": r_curves,
-                            "diameter": r_spec.od,
-                            "operation": "join",
-                            "targets": [actual_body],
-                            "name": format!("{actual_body} ReducerPipe DN{r_dn} Outer")
-                        }),
-                    )?;
-                    reducer_joined = true;
-                }
-
-                // 3) 본관 내경(ID) 관통 절삭
-                let id = spec.id();
-                let mut hollowed = false;
-                if id > 0.1 {
-                    match run_cmd(
-                        "solid.pipe",
-                        json!({
-                            "path_sketch": path_sketch,
-                            "path": curves,
-                            "diameter": id,
-                            "operation": "cut",
-                            "targets": [actual_body],
-                            "name": format!("{actual_body} Bore")
-                        }),
-                    ) {
-                        Ok(_) => {
-                            hollowed = true;
-                        }
-                        Err(e) => {
-                            log::log(
-                                Level::Warn,
-                                &tr!(format!("solid.pipe 본관 내경(ID={id}) 절삭 실패: {e:?}"), format!("solid.pipe main bore cut (ID={id}) failed: {e:?}")),
-                            );
-                        }
-                    }
-                }
-
-                // 4) T 분기관 내경(ID) 관통 절삭
-                if let Some((ref b_sketch, ref b_curves, b_dn, b_spec)) = branch_info {
-                    let b_id = b_spec.id();
-                    if b_id > 0.1 {
-                        if let Err(e) = run_cmd(
-                            "solid.pipe",
-                            json!({
-                                "path_sketch": b_sketch,
-                                "path": b_curves,
-                                "diameter": b_id,
-                                "operation": "cut",
-                                "targets": [actual_body],
-                                "name": format!("{actual_body} TeeBranch DN{b_dn} Bore")
-                            }),
-                        ) {
-                            log::log(
-                                Level::Warn,
-                                &tr!(format!("solid.pipe 분기관 내경(ID={b_id}) 절삭 실패: {e:?}"), format!("solid.pipe branch bore cut (ID={b_id}) failed: {e:?}")),
-                            );
-                        }
-                    }
-                }
-
-                // 4-2) 이경 연결 배관 내경(ID2) 관통 절삭 및 접합부 레듀샤(중간점/앞면/뒷면) 형성
-                if let Some((ref r_sketch, ref r_curves, r_dn, r_spec, red_h, ref pos_mode)) = reducer_info {
-                    let r_id = r_spec.id();
-                    if r_id > 0.1 {
-                        if let Err(e) = run_cmd(
-                            "solid.pipe",
-                            json!({
-                                "path_sketch": r_sketch,
-                                "path": r_curves,
-                                "diameter": r_id,
-                                "operation": "cut",
-                                "targets": [actual_body],
-                                "name": format!("{actual_body} ReducerPipe DN{r_dn} Bore")
-                            }),
-                        ) {
-                            log::log(
-                                Level::Warn,
-                                &tr!(format!("solid.pipe 이경 배관 내경(ID={r_id}) 절삭 실패: {e:?}"), format!("solid.pipe reducer pipe bore cut (ID={r_id}) failed: {e:?}")),
-                            );
-                        }
-                    }
-
-                    if (spec.od - r_spec.od).abs() > 0.1 {
-                        let junction_curve = &curves[curves.len() - 1];
-                        attach_reducer_at_junction(
-                            &path_sketch,
-                            junction_curve,
-                            spec.od,
-                            id,
-                            r_spec.od,
-                            r_id,
-                            red_h,
-                            pos_mode,
-                            &actual_body,
-                            &format!("{actual_body} Reducer DN{dn}xDN{r_dn}"),
-                        )?;
-                    }
-                }
-
-                // 5) 끝단 플랜지 옵션 활성화 시 construct.plane.along_path로 양단(+분기/이경 끝단) 플랜지 부착
-                let add_flange = p.add_end_flange.unwrap_or(false);
-                // 닫힌 루프(close_loop)일 때는 시작/끝단 플랜지 충돌을 방지
-                let use_start = add_flange && !close_loop && p.start_flange_enabled.unwrap_or(true);
-                // 직선 이경 레듀샤가 본관 끝단에 붙으면 본관 끝단 플랜지는 자동 생략(레듀샤 끝단 플랜지 옵션 사용)
-                let use_end = add_flange && !close_loop && !reducer_joined && p.end_flange_enabled.unwrap_or(true);
-                let mut start_flange_ok = false;
-                let mut end_flange_ok = false;
-                let mut branch_flange_ok = false;
-                let mut reducer_flange_ok = false;
-
-                if use_start {
-                    let (_, start_ftype, start_facing, _) = resolve_end_flange_spec(std, dn, p, true)?;
-                    let first_curve = &curves[0];
-                    let sep = p.separate_bodies.unwrap_or(false);
-                    let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
-                    let f_target = if sep { None } else { Some(actual_body.as_str()) };
-                    attach_flange_on_path_end(
-                        std,
-                        dn,
-                        p,
-                        &start_ftype,
-                        &start_facing,
-                        &path_sketch,
-                        first_curve,
-                        0.0,
-                        1.0,
-                        gap,
+            // 3) 본관 내경(ID) 관통 절삭
+            let id = spec.id();
+            let mut hollowed = false;
+            if id > 0.1 {
+                match run_cmd(
+                    "solid.pipe",
+                    main_path.solid_pipe_args(
                         id,
-                        f_target,
-                        &format!("{actual_body} FlangeStart"),
-                        lib_ctx,
-                    )?;
-                    start_flange_ok = true;
+                        "cut",
+                        Some(&[actual_body.as_str()]),
+                        &format!("{actual_body} Bore"),
+                        None,
+                    ),
+                ) {
+                    Ok(_) => {
+                        hollowed = true;
+                    }
+                    Err(e) => {
+                        log::log(
+                            Level::Warn,
+                            &tr!(format!("solid.pipe 본관 내경(ID={id}) 절삭 실패: {e:?}"), format!("solid.pipe main bore cut (ID={id}) failed: {e:?}")),
+                        );
+                    }
+                }
+            }
+
+            // 4) T 분기관 내경(ID) 관통 절삭
+            if let Some((ref b_path, b_dn, b_spec)) = branch_info {
+                let b_id = b_spec.id();
+                if b_id > 0.1 {
+                    if let Err(e) = run_cmd(
+                        "solid.pipe",
+                        b_path.solid_pipe_args(
+                            b_id,
+                            "cut",
+                            Some(&[actual_body.as_str()]),
+                            &format!("{actual_body} TeeBranch DN{b_dn} Bore"),
+                            None,
+                        ),
+                    ) {
+                        log::log(
+                            Level::Warn,
+                            &tr!(format!("solid.pipe 분기관 내경(ID={b_id}) 절삭 실패: {e:?}"), format!("solid.pipe branch bore cut (ID={b_id}) failed: {e:?}")),
+                        );
+                    }
+                }
+            }
+
+            // 4-2) 이경 연결 배관 내경(ID2) 관통 절삭 및 접합부 레듀샤(중간점/앞면/뒷면) 형성
+            if let Some((ref r_path, r_dn, r_spec, red_h, ref pos_mode)) = reducer_info {
+                let r_id = r_spec.id();
+                if r_id > 0.1 {
+                    if let Err(e) = run_cmd(
+                        "solid.pipe",
+                        r_path.solid_pipe_args(
+                            r_id,
+                            "cut",
+                            Some(&[actual_body.as_str()]),
+                            &format!("{actual_body} ReducerPipe DN{r_dn} Bore"),
+                            None,
+                        ),
+                    ) {
+                        log::log(
+                            Level::Warn,
+                            &tr!(format!("solid.pipe 이경 배관 내경(ID={r_id}) 절삭 실패: {e:?}"), format!("solid.pipe reducer pipe bore cut (ID={r_id}) failed: {e:?}")),
+                        );
+                    }
                 }
 
-                if use_end {
-                    let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, dn, p, false)?;
-                    let last_curve = &curves[curves.len() - 1];
-                    let sep = p.separate_bodies.unwrap_or(false);
-                    let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
-                    let f_target = if sep { None } else { Some(actual_body.as_str()) };
+                if (spec.od - r_spec.od).abs() > 0.1 {
+                    let (junc_anchor, end_inward) = main_path.end_anchor();
+                    // end_inward는 배관 안쪽 방향이므로 본관 진행 방향(forward)은 -end_inward
+                    attach_reducer_at_junction(
+                        &junc_anchor,
+                        -end_inward,
+                        spec.od,
+                        id,
+                        r_spec.od,
+                        r_id,
+                        red_h,
+                        pos_mode,
+                        &actual_body,
+                        &format!("{actual_body} Reducer DN{dn}xDN{r_dn}"),
+                    )?;
+                }
+            }
+
+            // 5) 끝단 플랜지 옵션 활성화 시 양단(+분기/이경 끝단) 플랜지 부착
+            let add_flange = p.add_end_flange.unwrap_or(false);
+            let sep = p.separate_bodies.unwrap_or(false);
+            let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
+            // 닫힌 루프(close_loop)일 때는 시작/끝단 플랜지 충돌을 방지
+            let use_start = add_flange && !close_loop && p.start_flange_enabled.unwrap_or(true);
+            // 직선 이경 레듀샤가 본관 끝단에 붙으면 본관 끝단 플랜지는 자동 생략(레듀샤 끝단 플랜지 옵션 사용)
+            let use_end = add_flange && !close_loop && !reducer_joined && p.end_flange_enabled.unwrap_or(true);
+
+            // 플랜지를 개별 컴포넌트/바디로 분리하는 경우 배관 컴포넌트를 먼저 닫고 형제 컴포넌트로 생성
+            if sep {
+                lib_ctx.apply_material_to_body(&actual_body)?;
+                lib_ctx.finish_parametric_component(pipe_comp_id);
+            }
+
+            let f_target = if sep { None } else { Some(actual_body.as_str()) };
+            let mut start_flange_ok = false;
+            let mut end_flange_ok = false;
+            let mut branch_flange_ok = false;
+            let mut reducer_flange_ok = false;
+
+            if use_start {
+                let (_, start_ftype, start_facing, _) = resolve_end_flange_spec(std, dn, p, true)?;
+                let (s_anchor, s_inward) = main_path.start_anchor();
+                attach_flange_on_path_end(
+                    std,
+                    dn,
+                    p,
+                    &start_ftype,
+                    &start_facing,
+                    &s_anchor,
+                    s_inward,
+                    s_inward * gap,
+                    id,
+                    f_target,
+                    &format!("{actual_body} FlangeStart"),
+                    lib_ctx,
+                )?;
+                start_flange_ok = true;
+            }
+
+            if use_end {
+                let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, dn, p, false)?;
+                let (e_anchor, e_inward) = main_path.end_anchor();
+                attach_flange_on_path_end(
+                    std,
+                    dn,
+                    p,
+                    &end_ftype,
+                    &end_facing,
+                    &e_anchor,
+                    e_inward,
+                    e_inward * gap,
+                    id,
+                    f_target,
+                    &format!("{actual_body} FlangeEnd"),
+                    lib_ctx,
+                )?;
+                end_flange_ok = true;
+            }
+
+            if add_flange && p.branch_end_flange.unwrap_or(false) {
+                if let Some((ref b_path, b_dn, b_spec)) = branch_info {
+                    let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, b_dn, p, false)?;
+                    let (b_anchor, b_inward) = b_path.end_anchor();
                     attach_flange_on_path_end(
                         std,
-                        dn,
+                        b_dn,
                         p,
                         &end_ftype,
                         &end_facing,
-                        &path_sketch,
-                        last_curve,
-                        1.0,
-                        -1.0,
-                        -gap,
-                        id,
+                        &b_anchor,
+                        b_inward,
+                        b_inward * gap,
+                        b_spec.id(),
                         f_target,
-                        &format!("{actual_body} FlangeEnd"),
+                        &format!("{actual_body} FlangeBranch"),
                         lib_ctx,
                     )?;
-                    end_flange_ok = true;
+                    branch_flange_ok = true;
                 }
-
-                if add_flange && p.branch_end_flange.unwrap_or(false) {
-                    if let Some((ref b_sketch, ref b_curves, b_dn, b_spec)) = branch_info {
-                        let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, b_dn, p, false)?;
-                        let last_b_curve = &b_curves[b_curves.len() - 1];
-                        let sep = p.separate_bodies.unwrap_or(false);
-                        let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
-                        let f_target = if sep { None } else { Some(actual_body.as_str()) };
-                        attach_flange_on_path_end(
-                            std,
-                            b_dn,
-                            p,
-                            &end_ftype,
-                            &end_facing,
-                            b_sketch,
-                            last_b_curve,
-                            1.0,
-                            -1.0,
-                            -gap,
-                            b_spec.id(),
-                            f_target,
-                            &format!("{actual_body} FlangeBranch"),
-                            lib_ctx,
-                        )?;
-                        branch_flange_ok = true;
-                    }
-                }
-
-                if add_flange && p.reducer_end_flange.unwrap_or(false) {
-                    if let Some((ref r_sketch, ref r_curves, r_dn, r_spec, _, _)) = reducer_info {
-                        let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, r_dn, p, false)?;
-                        let last_r_curve = &r_curves[r_curves.len() - 1];
-                        let sep = p.separate_bodies.unwrap_or(false);
-                        let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
-                        let f_target = if sep { None } else { Some(actual_body.as_str()) };
-                        attach_flange_on_path_end(
-                            std,
-                            r_dn,
-                            p,
-                            &end_ftype,
-                            &end_facing,
-                            r_sketch,
-                            last_r_curve,
-                            1.0,
-                            -1.0,
-                            -gap,
-                            r_spec.id(),
-                            f_target,
-                            &format!("{actual_body} FlangeReducerEnd"),
-                            lib_ctx,
-                        )?;
-                        reducer_flange_ok = true;
-                    }
-                }
-
-                log::log(
-                    Level::Info,
-                    &tr!(
-                        format!("선택 스케치 경로 완료: {actual_body} (curves={curves:?}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})"),
-                        format!("Route pipe completed: {actual_body} (curves={curves:?}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})")
-                    ),
-                );
-                return Ok(json!({
-                    "status": "ok",
-                    "mode": "sketch_path",
-                    "body": actual_body,
-                    "path_sketch": path_sketch,
-                    "curves": curves,
-                    "elbow_corners": elbow_applied_count,
-                    "tee_branch": tee_joined,
-                    "reducer": reducer_joined,
-                    "od_mm": spec.od,
-                    "wt_mm": spec.wt,
-                    "id_mm": id,
-                    "hollowed": hollowed,
-                    "start_flange": start_flange_ok,
-                    "end_flange": end_flange_ok,
-                    "branch_flange": branch_flange_ok,
-                    "reducer_flange": reducer_flange_ok
-                })
-                .to_string());
-            } else {
-                return Err(invalid_input(
-                    "path_selection",
-                    tr!("선택한 항목에서 스케치 ID와 선분 ID를 찾을 수 없습니다. 스케치 선분(Line/Arc)을 선택해 주세요.", "Could not find sketch and curve IDs in selection. Please select sketch lines or arcs."),
-                ));
             }
+
+            if add_flange && p.reducer_end_flange.unwrap_or(false) {
+                if let Some((ref r_path, r_dn, r_spec, _, _)) = reducer_info {
+                    let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, r_dn, p, false)?;
+                    let (r_anchor, r_inward) = r_path.end_anchor();
+                    attach_flange_on_path_end(
+                        std,
+                        r_dn,
+                        p,
+                        &end_ftype,
+                        &end_facing,
+                        &r_anchor,
+                        r_inward,
+                        r_inward * gap,
+                        r_spec.id(),
+                        f_target,
+                        &format!("{actual_body} FlangeReducerEnd"),
+                        lib_ctx,
+                    )?;
+                    reducer_flange_ok = true;
+                }
+            }
+
+            // 플랜지를 파이프와 결합(!sep)한 경우 결합 완료 후 배관 컴포넌트에 재질 적용 및 마무리
+            if !sep {
+                lib_ctx.apply_material_to_body(&actual_body)?;
+                lib_ctx.finish_parametric_component(pipe_comp_id);
+            }
+
+            let path_info = main_path.summary_json();
+            log::log(
+                Level::Info,
+                &tr!(
+                    format!("경로 배관 라우팅 완료: {actual_body} (mode={}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag()),
+                    format!("Route pipe completed: {actual_body} (mode={}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
+                ),
+            );
+            return Ok(json!({
+                "status": "ok",
+                "mode": main_path.mode_tag(),
+                "body": actual_body,
+                "path": path_info,
+                "material": lib_ctx.material_name(),
+                "elbow_corners": elbow_applied_count,
+                "tee_branch": tee_joined,
+                "reducer": reducer_joined,
+                "od_mm": spec.od,
+                "wt_mm": spec.wt,
+                "id_mm": id,
+                "hollowed": hollowed,
+                "start_flange": start_flange_ok,
+                "end_flange": end_flange_ok,
+                "branch_flange": branch_flange_ok,
+                "reducer_flange": reducer_flange_ok
+            })
+            .to_string());
         }
     }
 
@@ -2020,11 +2008,13 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
         )?;
     }
 
+    lib_ctx.apply_material_to_body(&body)?;
     lib_ctx.finish_parametric_component(comp_id);
 
     Ok(json!({
         "status": "ok",
         "body": body,
+        "material": lib_ctx.material_name(),
         "placement_mode": mode,
         "total_length_mm": total_length,
         "pipe_body_length_mm": pipe_body_len,
@@ -2144,10 +2134,12 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
                 )?;
             }
 
+            lib_ctx.apply_material_to_body(&body)?;
             lib_ctx.finish_parametric_component(comp_id);
             Ok(json!({
                 "status": "ok",
                 "body": body,
+                "material": lib_ctx.material_name(),
                 "bend_radius_mm": r_bend,
                 "angle_deg": angle_deg,
                 "od_mm": od,
@@ -2229,10 +2221,12 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
                 )?;
             }
 
+            lib_ctx.apply_material_to_body(&body)?;
             lib_ctx.finish_parametric_component(comp_id);
             Ok(json!({
                 "status": "ok",
                 "body": body,
+                "material": lib_ctx.material_name(),
                 "center_to_end_mm": c,
                 "od_mm": od,
                 "id_mm": id
@@ -2359,10 +2353,12 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
                 )?;
             }
 
+            lib_ctx.apply_material_to_body(&body)?;
             lib_ctx.finish_parametric_component(comp_id);
             Ok(json!({
                 "status": "ok",
                 "body": body,
+                "material": lib_ctx.material_name(),
                 "height_mm": h_total,
                 "od1_mm": od,
                 "od2_mm": od2
@@ -2580,11 +2576,13 @@ fn make_flange(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<
     }
 
     cut_flange_bolt_holes_z(spec, -2.0, z_back + 4.0, &body, &label)?;
+    lib_ctx.apply_material_to_body(&body)?;
     lib_ctx.finish_parametric_component(comp_id);
 
     Ok(json!({
         "status": "ok",
         "body": body,
+        "material": lib_ctx.material_name(),
         "od_mm": spec.od,
         "pcd_mm": spec.pcd,
         "bolt_qty": spec.bolt_qty,
@@ -2700,7 +2698,8 @@ fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<S
                     "name": format!("{label} Web")
                 }),
             )?;
-            Ok(json!({ "status": "ok", "body": body, "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
+            lib_ctx.apply_material_to_body(&body)?;
+            Ok(json!({ "status": "ok", "body": body, "material": lib_ctx.material_name(), "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
         }
 
         "channel" => {
@@ -2751,7 +2750,8 @@ fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<S
                     "name": format!("{label} TopFlange")
                 }),
             )?;
-            Ok(json!({ "status": "ok", "body": body, "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
+            lib_ctx.apply_material_to_body(&body)?;
+            Ok(json!({ "status": "ok", "body": body, "material": lib_ctx.material_name(), "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
         }
 
         "angle" => {
@@ -2787,7 +2787,8 @@ fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<S
                     "name": format!("{label} Leg2")
                 }),
             )?;
-            Ok(json!({ "status": "ok", "body": body, "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
+            lib_ctx.apply_material_to_body(&body)?;
+            Ok(json!({ "status": "ok", "body": body, "material": lib_ctx.material_name(), "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
         }
 
         "ipe" => {
@@ -2835,7 +2836,8 @@ fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<S
                     "name": format!("{label} Web")
                 }),
             )?;
-            Ok(json!({ "status": "ok", "body": body, "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
+            lib_ctx.apply_material_to_body(&body)?;
+            Ok(json!({ "status": "ok", "body": body, "material": lib_ctx.material_name(), "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
         }
 
         "shs" => {
@@ -2872,7 +2874,8 @@ fn make_steel(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<S
                     "name": format!("{label} Inner")
                 }),
             )?;
-            Ok(json!({ "status": "ok", "body": body, "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
+            lib_ctx.apply_material_to_body(&body)?;
+            Ok(json!({ "status": "ok", "body": body, "material": lib_ctx.material_name(), "weight_kg_m": spec.weight_kg_m, "weight_kg": spec.weight_kg_m * (len / 1000.0) }).to_string())
         }
 
         other => Err(invalid_input("steel_type", tr!(format!("알 수 없는 형강 종류: {other}"), format!("Unknown steel section type: {other}")))),
@@ -2888,7 +2891,10 @@ fn route_pipe_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Re
     if p.path_selection.as_ref().map(|v| v.is_empty()).unwrap_or(true) {
         return Err(invalid_input(
             "path_selection",
-            tr!("뷰포트에서 배관을 생성할 스케치 선분을 하나 이상 선택해 주세요.", "Please select at least one sketch curve in the viewport."),
+            tr!(
+                "뷰포트에서 배관을 생성할 스케치 선분 또는 3D 바디 모서리를 하나 이상 선택해 주세요.",
+                "Please select at least one sketch curve or 3D body edge in the viewport."
+            ),
         ));
     }
     make_pipe(p, lib_ctx)
@@ -2902,17 +2908,20 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         .ok_or_else(|| {
             invalid_input(
                 "path_selection",
-                tr!("플랜지를 부착할 스케치 선분을 뷰포트에서 선택해 주세요.", "Please select a sketch curve in the viewport to attach the flange."),
+                tr!(
+                    "플랜지를 부착할 스케치 선분 또는 3D 모서리(배관 끝단 원형 모서리 포함)를 뷰포트에서 선택해 주세요.",
+                    "Please select a sketch curve or 3D body edge (including circular pipe rims) in the viewport to attach the flange."
+                ),
             )
         })?;
 
-    let (path_sketch, raw_curves) = try_extract_sketch_curve(sel).ok_or_else(|| {
-        invalid_input(
-            "path_selection",
-            tr!("선택한 항목에서 스케치 ID와 선분 ID를 찾을 수 없습니다.", "Could not find sketch and curve IDs in selection."),
-        )
-    })?;
-    let curves = reorder_connected_curves(&raw_curves);
+    let resolved = match resolve_path_selection(sel, "path_selection")? {
+        ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
+            sketch,
+            curves: reorder_connected_curves(&curves),
+        },
+        other => other,
+    };
 
     let std = parse_standard(&p.standard)?;
     let dn = parse_dn("dn", &p.dn, "50")?;
@@ -2953,22 +2962,46 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
 
     let mut created_bodies: Vec<String> = Vec::new();
-    let mut targets: Vec<(&str, f64, f64, &str)> = Vec::new();
-    match pos {
-        "start" => targets.push((&curves[0], 0.0, flip, "Start")),
-        "both" => {
-            targets.push((&curves[0], 0.0, flip, "Start"));
-            targets.push((&curves[curves.len() - 1], 1.0, -flip, "End"));
+    let mut targets: Vec<(PathAnchor, f64, &str)> = Vec::new();
+    let mut rim_diameter_mm: Option<f64> = None;
+
+    if let Some((body, edge)) = resolved.single_circular_edge() {
+        if let Some((rim_anchor, diam)) = resolve_circular_edge_rim(body, edge) {
+            rim_diameter_mm = Some(diam);
+            // 외향 법선 기준: 플랜지 가스켓 면을 끝단에 맞추고 허브가 파이프 안쪽(-normal)으로 들어가도록 -flip
+            targets.push((rim_anchor, -flip, "Rim"));
         }
-        "mid" => targets.push((&curves[curves.len() / 2], 0.5, flip, "Mid")),
-        "custom_t" => {
-            let t = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
-            targets.push((&curves[0], t, flip, "Custom"));
-        }
-        _ => targets.push((&curves[curves.len() - 1], 1.0, -flip, "End")),
     }
 
-    for (curve_id, t_val, dir_sign, tag) in targets {
+    if targets.is_empty() {
+        match pos {
+            "start" => {
+                let (a, inward) = resolved.start_anchor();
+                targets.push((a, inward * flip, "Start"));
+            }
+            "both" => {
+                let (sa, s_inward) = resolved.start_anchor();
+                let (ea, e_inward) = resolved.end_anchor();
+                targets.push((sa, s_inward * flip, "Start"));
+                targets.push((ea, e_inward * flip, "End"));
+            }
+            "mid" => {
+                let (a, dir) = resolved.mid_anchor();
+                targets.push((a, dir * flip, "Mid"));
+            }
+            "custom_t" => {
+                let t = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
+                let (a, dir) = resolved.custom_anchor(t);
+                targets.push((a, dir * flip, "Custom"));
+            }
+            _ => {
+                let (a, inward) = resolved.end_anchor();
+                targets.push((a, inward * flip, "End"));
+            }
+        }
+    }
+
+    for (anchor, dir_sign, tag) in targets {
         let base_label = format!(
             "Flange {std_str} {rating} DN{dn} {}-{} [{tag}]",
             ftype.to_uppercase(),
@@ -2981,9 +3014,7 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 p,
                 ftype,
                 facing,
-                &path_sketch,
-                curve_id,
-                t_val,
+                &anchor,
                 -dir_sign,
                 user_off - dir_sign * (gap / 2.0),
                 pipe_id,
@@ -2997,9 +3028,7 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 p,
                 ftype,
                 facing,
-                &path_sketch,
-                curve_id,
-                t_val,
+                &anchor,
                 dir_sign,
                 user_off + dir_sign * (gap / 2.0),
                 pipe_id,
@@ -3016,9 +3045,7 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 p,
                 ftype,
                 facing,
-                &path_sketch,
-                curve_id,
-                t_val,
+                &anchor,
                 dir_sign,
                 user_off,
                 pipe_id,
@@ -3032,11 +3059,14 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
 
     log::log(
         Level::Info,
-        &tr!(format!("경로 플랜지 부착 완료: {:?} (pair={pair}, gap={gap}mm)", created_bodies), format!("Attached flange(s) on path: {:?} (pair={pair}, gap={gap}mm)", created_bodies)),
+        &tr!(format!("경로 플랜지 부착 완료: {:?} (mode={}, pair={pair}, gap={gap}mm)", created_bodies, resolved.mode_tag()), format!("Attached flange(s) on path: {:?} (mode={}, pair={pair}, gap={gap}mm)", created_bodies, resolved.mode_tag())),
     );
     Ok(json!({
         "status": "ok",
         "entry": "attach-flange",
+        "mode": resolved.mode_tag(),
+        "circular_rim_diameter_mm": rim_diameter_mm,
+        "material": lib_ctx.material_name(),
         "bodies": created_bodies,
         "pair_mating": pair,
         "gasket_gap_mm": gap
@@ -3052,17 +3082,20 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         .ok_or_else(|| {
             invalid_input(
                 "path_selection",
-                tr!("밸브를 삽입할 스케치 선분을 뷰포트에서 선택해 주세요.", "Please select a sketch curve in the viewport to insert the valve."),
+                tr!(
+                    "밸브를 삽입할 스케치 선분 또는 3D 바디 모서리를 뷰포트에서 선택해 주세요.",
+                    "Please select a sketch curve or 3D body edge in the viewport to insert the valve."
+                ),
             )
         })?;
 
-    let (path_sketch, raw_curves) = try_extract_sketch_curve(sel).ok_or_else(|| {
-        invalid_input(
-            "path_selection",
-            tr!("선택한 항목에서 스케치 ID와 선분 ID를 찾을 수 없습니다.", "Could not find sketch and curve IDs in selection."),
-        )
-    })?;
-    let curves = reorder_connected_curves(&raw_curves);
+    let resolved = match resolve_path_selection(sel, "path_selection")? {
+        ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
+            sketch,
+            curves: reorder_connected_curves(&curves),
+        },
+        other => other,
+    };
 
     let std = parse_standard(&p.standard)?;
     let dn = parse_dn("dn", &p.dn, "50")?;
@@ -3092,27 +3125,34 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         "butterfly" => vspec.l_butterfly,
         _ => vspec.l_gate,
     };
-    let pos = p.valve_position.as_deref().unwrap_or("mid");
-    let (curve_id, t_val) = match pos {
-        "start" => (&curves[0], 0.0),
-        "end" => (&curves[curves.len() - 1], 1.0),
-        "custom_t" => (&curves[0], p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0)),
-        _ => (&curves[curves.len() / 2], 0.5),
+    let half_l = ftf / 2.0;
+    let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
+
+    let (anchor, is_rim) = if let Some((body, edge)) = resolved.single_circular_edge() {
+        if let Some((rim_anchor, _)) = resolve_circular_edge_rim(body, edge) {
+            (rim_anchor, true)
+        } else {
+            (resolved.mid_anchor().0, false)
+        }
+    } else {
+        let pos = p.valve_position.as_deref().unwrap_or("mid");
+        let a = match pos {
+            "start" => resolved.start_anchor().0,
+            "end" => resolved.end_anchor().0,
+            "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
+            _ => resolved.mid_anchor().0,
+        };
+        (a, false)
     };
-    let v_off = p.valve_offset.unwrap_or(0.0);
+
+    // 원형 배관 끝단 림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 자동으로 외향 반길이+가스켓간격 오프셋 적용
+    let v_off = p.valve_offset.unwrap_or(0.0) + if is_rim { half_l + gap } else { 0.0 };
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
     let v_label = format!("Valve {} {std_str} {rating} DN{dn}", vtype.to_uppercase());
 
     // 밸브 중심 평면 생성
     let anchor_plane = format!("{v_label} AnchorPl");
-    run_cmd(
-        "construct.plane.along_path",
-        json!({
-            "path": { "sketch": path_sketch, "curve": curve_id },
-            "t": t_val,
-            "name": anchor_plane
-        }),
-    )?;
+    create_anchor_plane(&anchor, &anchor_plane)?;
 
     let center_plane = if v_off.abs() > 0.05 {
         let cp = format!("{v_label} CenterPl");
@@ -3125,7 +3165,6 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         anchor_plane
     };
 
-    let half_l = ftf / 2.0;
     let pipe_od = pspec.od;
     let pipe_id = pspec.id();
 
@@ -3388,6 +3427,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             }),
         )?;
     }
+    lib_ctx.apply_material_to_body(&valve_body)?;
     lib_ctx.finish_parametric_component(comp_id);
     valve_body
     };
@@ -3395,7 +3435,6 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     // 6) 양쪽 상대 파이프 플랜지 자동 부착 (개별 바디 + 가스켓 간격)
     let mut created = vec![valve_body.clone()];
     if p.include_mating_flanges.unwrap_or(true) {
-        let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
         let default_ft = if fspec.y_so.is_some() && fspec.bore_so.is_some() {
             "so"
         } else if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
@@ -3409,9 +3448,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             p,
             default_ft,
             "rf",
-            &path_sketch,
-            curve_id,
-            t_val,
+            &anchor,
             -1.0,
             v_off - half_l - gap,
             pipe_id,
@@ -3425,9 +3462,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             p,
             default_ft,
             "rf",
-            &path_sketch,
-            curve_id,
-            t_val,
+            &anchor,
             1.0,
             v_off + half_l + gap,
             pipe_id,
@@ -3441,11 +3476,13 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
 
     log::log(
         Level::Info,
-        &tr!(format!("밸브 삽입 완료: {v_label} (L={ftf}mm, bodies={created:?})"), format!("Inserted valve: {v_label} (L={ftf}mm, bodies={created:?})")),
+        &tr!(format!("밸브 삽입 완료: {v_label} (mode={}, L={ftf}mm, bodies={created:?})", resolved.mode_tag()), format!("Inserted valve: {v_label} (mode={}, L={ftf}mm, bodies={created:?})", resolved.mode_tag())),
     );
     Ok(json!({
         "status": "ok",
         "entry": "insert-valve",
+        "mode": resolved.mode_tag(),
+        "material": lib_ctx.material_name(),
         "valve_type": vtype,
         "face_to_face_mm": ftf,
         "bodies": created
@@ -3458,13 +3495,19 @@ impl Guest for PipingPlugin {
         if entry == "refresh-bom" {
             return panel::collect_and_update_bom(false).map(|v| v.to_string());
         }
+        if entry == "select-bom-row" {
+            let v: Value = serde_json::from_str(&params).unwrap_or_else(|_| json!({}));
+            let row = v.get("row").and_then(|r| r.as_str());
+            return panel::select_bom_row(row).map(|res| res.to_string());
+        }
 
         let p: UnifiedParams = serde_json::from_str(&params)
             .map_err(|e| invalid_input("params", tr!(format!("입력 파싱 오류: {e}"), format!("Parameter parse error: {e}"))))?;
 
         let is_preview = is_preview_mode();
         let mode = PartSourceMode::from_opt(p.part_source.as_deref());
-        let mut lib_ctx = PipingLibraryContext::new(mode, is_preview);
+        let material = MaterialPreset::from_opt(p.material.as_deref());
+        let mut lib_ctx = PipingLibraryContext::new(mode, is_preview, material);
 
         let result = match entry.as_str() {
             "route-pipe" => route_pipe_entry(&p, &mut lib_ctx),

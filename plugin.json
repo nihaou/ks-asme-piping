@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.2.0",
+ "version": "0.3.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "솔리드웍스 배관(Routing) 스타일의 4분할 리본 메뉴(배관 라우팅, 경로 플랜지 부착, 밸브 삽입, 원점 단품 생성) 및 부품별 개별 바디 분리를 지원하는 KS/ASME 배관 플러그인입니다.",
+ "description": "스케치 선분 및 3D 바디 모서리(비평면 체인·배관 끝단 원형 모서리 포함) 배관 라우팅, 경로 플랜지 부착, 밸브 삽입, 원점 단품/형강 생성, 물리 재질(PBR)·실시간 BOM 패널을 지원하는 KS/ASME 배관 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -411,6 +411,48 @@
     }
    ],
    "default": "library_first"
+  },
+  "material_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "default",
+     "title": "기본값 (재질 미지정)"
+    },
+    {
+     "const": "carbon_steel",
+     "title": "탄소강 Carbon Steel (KS SPP / A106, 7.85 g/cm³)"
+    },
+    {
+     "const": "sus304",
+     "title": "스테인리스강 SUS304 (7.93 g/cm³)"
+    },
+    {
+     "const": "sus316",
+     "title": "스테인리스강 SUS316 (8.00 g/cm³)"
+    },
+    {
+     "const": "galvanized",
+     "title": "아연도금강관 SPP-G (7.85 g/cm³)"
+    },
+    {
+     "const": "copper",
+     "title": "동관 Copper (8.96 g/cm³)"
+    },
+    {
+     "const": "pvc",
+     "title": "경질염화비닐관 PVC / UPVC (1.40 g/cm³)"
+    },
+    {
+     "const": "cast_iron",
+     "title": "주철 / 덕타일 주철 Cast Iron (7.20 g/cm³)"
+    },
+    {
+     "const": "ss400",
+     "title": "구조용 압연강재 SS275 / SS400 (7.85 g/cm³)"
+    }
+   ],
+   "default": "default"
   }
  },
  "runtime": {
@@ -451,7 +493,7 @@
      "properties": {
       "path_selection": {
        "$ref": "#/$defs/pick_path",
-       "title": "경로 선 선택 (뷰포트에서 스케치 선분 클릭)",
+       "title": "경로 선택 (스케치 선분 또는 3D 바디 모서리)",
        "x-solidcraft-section": "1. 경로 및 관경 규격"
       },
       "standard": {
@@ -786,7 +828,7 @@
       },
       "branch_selection": {
        "$ref": "#/$defs/pick_path",
-       "title": "분기(T) 경로 선 선택",
+       "title": "분기(T) 경로 선택 (스케치 선분 / 3D 모서리)",
        "x-solidcraft-visible-when": {
         "field": "add_branch_tee",
         "eq": true
@@ -975,7 +1017,7 @@
       },
       "reducer_selection": {
        "$ref": "#/$defs/pick_path",
-       "title": "이경 연결 경로 선 선택",
+       "title": "이경 연결 경로 선택 (스케치 선분 / 3D 모서리)",
        "x-solidcraft-visible-when": {
         "field": "add_reducer",
         "eq": true
@@ -1218,6 +1260,11 @@
         ]
        }
       },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "물리 재질 및 외관 (PBR)",
+       "description": "생성된 배관·플랜지·밸브·형강에 실제 밀도(BOM 중량 계산 반영)와 PBR 외관을 적용합니다."
+      },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
        "title": "부품 생성 방식",
@@ -1251,7 +1298,7 @@
      "properties": {
       "path_selection": {
        "$ref": "#/$defs/pick_path",
-       "title": "대상 경로 선 선택 (뷰포트 클릭)",
+       "title": "대상 경로 선택 (스케치 선분 / 3D 모서리 / 배관 끝단 원형 모서리)",
        "x-solidcraft-section": "1. 부착 경로 및 위치"
       },
       "attach_position": {
@@ -1374,6 +1421,11 @@
        "title": "페이싱 (면 형상)",
        "default": "rf"
       },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "물리 재질 및 외관 (PBR)",
+       "description": "생성된 배관·플랜지·밸브·형강에 실제 밀도(BOM 중량 계산 반영)와 PBR 외관을 적용합니다."
+      },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
        "title": "부품 생성 방식",
@@ -1407,7 +1459,7 @@
      "properties": {
       "path_selection": {
        "$ref": "#/$defs/pick_path",
-       "title": "밸브 삽입 경로 선 선택 (뷰포트 클릭)",
+       "title": "밸브 삽입 경로 선택 (스케치 선분 / 3D 모서리 / 배관 끝단 원형 모서리)",
        "x-solidcraft-section": "1. 밸브 종류 및 삽입 위치"
       },
       "valve_type": {
@@ -1529,6 +1581,11 @@
        "maximum": 15,
        "default": 2,
        "unit": "mm"
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "물리 재질 및 외관 (PBR)",
+       "description": "생성된 배관·플랜지·밸브·형강에 실제 밀도(BOM 중량 계산 반영)와 PBR 외관을 적용합니다."
       },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
@@ -2454,6 +2511,11 @@
        "default": 1000,
        "unit": "mm"
       },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "물리 재질 및 외관 (PBR)",
+       "description": "생성된 배관·플랜지·밸브·형강에 실제 밀도(BOM 중량 계산 반영)와 PBR 외관을 적용합니다."
+      },
       "part_source": {
        "$ref": "#/$defs/part_source_opt",
        "title": "부품 생성 방식",
@@ -2477,6 +2539,23 @@
      "title": "배관·형강 BOM 새로고침",
      "description": "활성 도면의 B-rep 치수와 중량을 집계해 배관·형강 BOM 패널을 갱신합니다.",
      "properties": {}
+    }
+   },
+   {
+    "name": "select-bom-row",
+    "kind": "command",
+    "effect": "edit",
+    "slots": [],
+    "input_schema": {
+     "type": "object",
+     "title": "BOM 선택 부재 강조",
+     "description": "BOM 테이블에서 선택한 행에 해당하는 바디를 뷰포트에서 강조 선택합니다.",
+     "properties": {
+      "row": {
+       "type": "string",
+       "title": "행 ID"
+      }
+     }
     }
    }
   ],
@@ -2505,7 +2584,13 @@
    "plugin.preview",
    "document.inspect",
    "inspect.measure",
-   "component.metadata.set"
+   "component.metadata.set",
+   "model.edges",
+   "model.faces",
+   "material.list",
+   "material.create",
+   "material.assign",
+   "select.set"
   ],
   "limits": {
    "fuel": 50000000000,
@@ -2631,6 +2716,11 @@
             "unit": null
            },
            {
+            "key": "material",
+            "label": "재질",
+            "unit": null
+           },
+           {
             "key": "dims",
             "label": "외형 치수 (mm)",
             "unit": null
@@ -2647,7 +2737,7 @@
            }
           ],
           "select": "single",
-          "on_select": null,
+          "on_select": "select-bom-row",
           "on_edit": null
          }
         }

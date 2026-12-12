@@ -1,0 +1,17 @@
+{
+  "entry": "select-bom-row",
+  "description": "Clicking a BOM table row highlights the matching body in the viewport",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "row": "row-0"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "row": "row-0",
+        "selected": 1
+      }
+    }
+  }
+}

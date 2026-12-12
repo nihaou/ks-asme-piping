@@ -1,0 +1,34 @@
+{
+  "entry": "route-pipe",
+  "description": "Route KS DN50 SUS304 pipe along out-of-order 3D non-planar GuideBox edges with separated start and end flanges",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 1, "point": [200.0, 0.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 4, "point": [400.0, 300.0, 125.0]},
+      {"type": "edge", "body": "GuideBox", "index": 2, "point": [400.0, 150.0, 250.0]}
+    ],
+    "standard": "ks",
+    "dn": "50",
+    "add_end_flange": true,
+    "separate_bodies": true,
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "edge_path",
+        "material": "SUS304",
+        "od_mm": 60.5,
+        "start_flange": true,
+        "end_flange": true
+      }
+    },
+    "model": {
+      "body_count": 4
+    },
+    "tolerance": 0.001
+  }
+}

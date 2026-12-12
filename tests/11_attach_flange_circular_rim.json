@@ -1,0 +1,27 @@
+{
+  "entry": "attach-flange",
+  "description": "Attach KS 10K DN50 Carbon Steel SO-RF flange directly onto an existing pipe's circular end rim edge",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "ExistingPipe", "index": 2, "point": [300.0, 30.25, 0.0]}
+    ],
+    "standard": "ks",
+    "dn": "50",
+    "material": "carbon_steel",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "attach-flange",
+        "mode": "edge_path",
+        "material": "Carbon Steel (SPP/A106)"
+      }
+    },
+    "model": {
+      "body_count": 2
+    }
+  }
+}
