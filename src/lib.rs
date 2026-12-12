@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.1 (craft:plugin@0.2.0)
 
 mod library;
 mod panel;
@@ -8,8 +8,9 @@ mod specs;
 
 use library::{is_preview_mode, BomOverride, MaterialPreset, PartSourceMode, PipingLibraryContext};
 use path::{
-    add3, create_sketch_on_normal, dist3, dot3, resolve_anchor_frame, resolve_path_selection,
-    resolve_pipe_targets, scale3, sub3, PathAnchor, PipePickTarget, ResolvedPath,
+    add3, allocate_unique_prefix, collect_existing_document_names, create_sketch_on_normal, dist3,
+    dot3, resolve_anchor_frame, resolve_path_selection, resolve_pipe_targets, scale3, sub3,
+    PathAnchor, PipePickTarget, ResolvedPath,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,9 +142,13 @@ pub(crate) struct UnifiedParams {
     #[serde(default)]
     pub(crate) include_mating_flanges: Option<bool>,
     #[serde(default)]
+    pub(crate) mating_flange_type: Option<String>,
+    #[serde(default)]
     pub(crate) include_gasket: Option<bool>,
     #[serde(default)]
     pub(crate) cut_existing_pipe: Option<bool>,
+    #[serde(default)]
+    pub(crate) pipe_cut_mode: Option<String>,
     #[serde(default)]
     pub(crate) stem_angle_deg: Option<f64>,
     // 파이프 끝단 이어 붙이기 (`extend-pipe`)
@@ -157,6 +162,8 @@ pub(crate) struct UnifiedParams {
     sketch_length: Option<f64>,
     #[serde(default)]
     add_end_flange: Option<bool>,
+    #[serde(default)]
+    end_flange_sides: Option<String>,
     #[serde(default)]
     start_flange_enabled: Option<bool>,
     #[serde(default)]
@@ -1629,10 +1636,19 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             let add_flange = p.add_end_flange.unwrap_or(false);
             let sep = p.separate_bodies.unwrap_or(false);
             let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
+            let (side_start, side_end) = match p.end_flange_sides.as_deref() {
+                Some("start") => (true, false),
+                Some("end") => (false, true),
+                Some("both") => (true, true),
+                _ => (
+                    p.start_flange_enabled.unwrap_or(true),
+                    p.end_flange_enabled.unwrap_or(true),
+                ),
+            };
             // 닫힌 루프(close_loop)일 때는 시작/끝단 플랜지 충돌을 방지
-            let use_start = add_flange && !close_loop && p.start_flange_enabled.unwrap_or(true);
+            let use_start = add_flange && !close_loop && side_start;
             // 직선 이경 레듀샤가 본관 끝단에 붙으면 본관 끝단 플랜지는 자동 생략(레듀샤 끝단 플랜지 옵션 사용)
-            let use_end = add_flange && !close_loop && !reducer_joined && p.end_flange_enabled.unwrap_or(true);
+            let use_end = add_flange && !close_loop && !reducer_joined && side_end;
 
             // 플랜지를 개별 컴포넌트/바디로 분리하는 경우 배관 컴포넌트를 먼저 닫고 형제 컴포넌트로 생성
             if sep {
@@ -1776,8 +1792,17 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
     }
 
     let add_flange = p.add_end_flange.unwrap_or(false);
-    let use_start = add_flange && p.start_flange_enabled.unwrap_or(true);
-    let use_end = add_flange && p.end_flange_enabled.unwrap_or(true);
+    let (side_start, side_end) = match p.end_flange_sides.as_deref() {
+        Some("start") => (true, false),
+        Some("end") => (false, true),
+        Some("both") => (true, true),
+        _ => (
+            p.start_flange_enabled.unwrap_or(true),
+            p.end_flange_enabled.unwrap_or(true),
+        ),
+    };
+    let use_start = add_flange && side_start;
+    let use_end = add_flange && side_end;
     let start_offset = if use_start {
         p.start_flange_offset.unwrap_or(0.0)
     } else {
@@ -3294,6 +3319,7 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     let mut pipe_cut_done = false;
     let mut any_pair_created = false;
     let mut cut_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut used_doc_names = collect_existing_document_names();
 
     for (t_idx, FlangeAttachTarget {
         anchor,
@@ -3388,10 +3414,15 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         } else {
             format!("{tag}{}", t_idx + 1)
         };
-        let base_label = format!(
+        let raw_base_label = format!(
             "Flange {std_str} {rating} DN{dn} {}-{} [{unique_tag}]",
             ftype.to_uppercase(),
             facing.to_uppercase()
+        );
+        let base_label = allocate_unique_prefix(
+            &raw_base_label,
+            &["PipeCutSk", "PipeSpoolCut", "_RefPl", "_RefSk", "A", "B"],
+            &mut used_doc_names,
         );
         let effective_pair = pair || (cut_info.is_some() && auto_pair_mid);
         if effective_pair {
@@ -3629,6 +3660,34 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
     let stem_angle_deg = p.stem_angle_deg.unwrap_or(0.0);
     let include_gasket = p.include_gasket.unwrap_or(false);
+    let mating_mode: &'static str = match p
+        .mating_flange_type
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("none") | Some("off") => "none",
+        Some("so") => "so",
+        Some("wn") => "wn",
+        Some("auto") => "auto",
+        _ => {
+            if p.include_mating_flanges.unwrap_or(true) {
+                "auto"
+            } else {
+                "none"
+            }
+        }
+    };
+    let should_cut: bool = match p
+        .pipe_cut_mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("none") | Some("off") => false,
+        Some("auto") | Some("cut") => true,
+        _ => p.cut_existing_pipe.unwrap_or(true),
+    };
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
     let std_code = if std == Standard::Ks { "KS B 2350" } else { "ASME B16.10" };
 
@@ -3740,7 +3799,9 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     let mut any_pipe_cut = false;
     let mut primary_mode_tag = "edge_path";
     let mut first_ftf = 0.0_f64;
+    let mut first_mating_ft: &'static str = "none";
     let mut cut_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut used_doc_names = collect_existing_document_names();
 
     for (v_idx, ValveAnchorPick {
         anchor,
@@ -3800,14 +3861,102 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         }
         let half_l = ftf / 2.0;
 
-        // 파이프 끝단 면/림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 외향 반길이+가스켓간격 자동 오프셋
-        let mut v_off = p.valve_offset.unwrap_or(0.0) + if is_rim { half_l + gap } else { 0.0 };
+        // 상대(파이프측) 플랜지 형식 확정: auto(SO 우선→WN→BL) / so / wn / none
+        let effective_mating_ft: Option<&'static str> = match mating_mode {
+            "none" => None,
+            "so" => {
+                if fspec.y_so.is_some() && fspec.bore_so.is_some() {
+                    Some("so")
+                } else {
+                    return Err(invalid_input(
+                        "mating_flange_type",
+                        tr!(
+                            format!("{rating} DN{dn} 규격은 Slip-On(SO) 상대 플랜지가 존재하지 않습니다. '자동' 또는 'Weld-Neck(WN)'을 선택해 주세요."),
+                            format!("Slip-On (SO) mating flange is not available for {rating} DN{dn}. Select 'Auto' or 'Weld-Neck (WN)'.")
+                        ),
+                    ));
+                }
+            }
+            "wn" => {
+                if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
+                    Some("wn")
+                } else {
+                    return Err(invalid_input(
+                        "mating_flange_type",
+                        tr!(
+                            format!("{rating} DN{dn} 규격은 Weld-Neck(WN) 상대 플랜지 데이터가 없습니다. '자동' 또는 'Slip-On(SO)'을 선택해 주세요."),
+                            format!("Weld-Neck (WN) mating flange is not available for {rating} DN{dn}. Select 'Auto' or 'Slip-On (SO)'.")
+                        ),
+                    ));
+                }
+            }
+            _ => {
+                if fspec.y_so.is_some() && fspec.bore_so.is_some() {
+                    Some("so")
+                } else if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
+                    Some("wn")
+                } else {
+                    Some("bl")
+                }
+            }
+        };
+        if v_idx == 0 {
+            first_mating_ft = effective_mating_ft.unwrap_or("none");
+        }
+
+        // WN 상대 플랜지 선택 시 가스켓 면(z=0)에서 맞대기 용접 베벨 끝단까지의 전체 길이 산출
+        let wn_z_end = if effective_mating_ft == Some("wn") {
+            let rf_h = fspec.rf_h;
+            let z_back = match std {
+                Standard::Ks => fspec.tf.max(rf_h + 0.5),
+                Standard::Asme => rf_h + fspec.tf,
+            };
+            fspec
+                .y_wn
+                .map(|y_wn| {
+                    if fspec.rating == "CL150" || fspec.rating == "CL300" {
+                        y_wn.max(z_back)
+                    } else {
+                        (rf_h + y_wn).max(z_back)
+                    }
+                })
+                .unwrap_or(z_back)
+        } else {
+            0.0
+        };
+
+        // 파이프 끝단 면/림을 선택한 경우:
+        // - SO: 파이프가 SO 내부로 삽입되므로 입구 플랜지 가스켓면(z=0) 기준 half_l + gap
+        // - WN: 파이프 끝단에 WN 베벨이 맞대기 용접되므로 wn_z_end + gap + half_l
+        // - None: 밸브 입구 플랜지가 파이프 끝단에 맞닿도록 half_l
+        let rim_auto_off = if is_rim {
+            match effective_mating_ft {
+                Some("wn") => wn_z_end + gap + half_l,
+                Some(_) => half_l + gap,
+                None => half_l,
+            }
+        } else {
+            0.0
+        };
+        let mut v_off = p.valve_offset.unwrap_or(0.0) + rim_auto_off;
         let v_base_name = format!("Valve {} {std_str} {rating} DN{dn}", vtype.to_uppercase());
-        let v_label = if total_picks == 1 {
+        let raw_v_label = if total_picks == 1 {
             v_base_name.clone()
         } else {
             format!("{v_base_name} #{}", v_idx + 1)
         };
+        let v_label = allocate_unique_prefix(
+            &raw_v_label,
+            &[
+                "PipeCutSk",
+                "PipeSpoolCut",
+                "_RefPl",
+                "_RefSk",
+                "MatingFlangeIn",
+                "MatingFlangeOut",
+            ],
+            &mut used_doc_names,
+        );
 
         // 밸브 기준 프레임 1회 해석 (OriginNormal은 기준 평면 미생성, 스케치/모서리 임시 평면은 즉시 숨김)
         let (a_orig, a_norm) = resolve_anchor_frame(&anchor, &v_label)?;
@@ -3818,10 +3967,14 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         let pipe_od = pspec.od;
         let pipe_id = pspec.id();
 
-        // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브+가스켓 폭만큼 안전 클램핑 후 자동 절단(스풀 분할)
-        if p.cut_existing_pipe.unwrap_or(true) {
+        // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브(+가스켓/WN 목 길이) 폭만큼 안전 클램핑 후 자동 절단
+        if should_cut {
             if let Some(ref ci) = cut_pipe_info {
-                let cut_span = ftf + 2.0 * gap;
+                let cut_span = match effective_mating_ft {
+                    Some("wn") => ftf + 2.0 * (gap + wn_z_end),
+                    Some(_) => ftf + 2.0 * gap,
+                    None => ftf,
+                };
                 let half_cut = cut_span * 0.5;
                 let raw_center = add3(a_orig, scale3(a_norm, v_off));
                 let seg_len = dist3(ci.seg_start, ci.seg_end);
@@ -4126,19 +4279,12 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
 
         created.push(valve_body);
 
-        if p.include_mating_flanges.unwrap_or(true) {
-            let default_ft = if fspec.y_so.is_some() && fspec.bore_so.is_some() {
-                "so"
-            } else if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
-                "wn"
-            } else {
-                "bl"
-            };
+        if let Some(mating_ft) = effective_mating_ft {
             let f_in = attach_flange_on_path_end(
                 std,
                 dn,
                 p,
-                default_ft,
+                mating_ft,
                 "rf",
                 &resolved_anchor,
                 -1.0,
@@ -4152,7 +4298,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 std,
                 dn,
                 p,
-                default_ft,
+                mating_ft,
                 "rf",
                 &resolved_anchor,
                 1.0,
@@ -4204,8 +4350,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     log::log(
         Level::Info,
         &tr!(
-            format!("밸브 일괄 삽입 완료: {total_picks}개 (mode={primary_mode_tag}, dns={resolved_dns:?}, pipe_cut={any_pipe_cut}, bodies={created:?})"),
-            format!("Inserted {total_picks} valve(s) (mode={primary_mode_tag}, dns={resolved_dns:?}, pipe_cut={any_pipe_cut}, bodies={created:?})")
+            format!("밸브 일괄 삽입 완료: {total_picks}개 (mode={primary_mode_tag}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})"),
+            format!("Inserted {total_picks} valve(s) (mode={primary_mode_tag}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})")
         ),
     );
     Ok(json!({
@@ -4215,6 +4361,7 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         "dn": primary_dn,
         "detected_dns": resolved_dns,
         "valves_inserted": total_picks,
+        "mating_flange_type": first_mating_ft,
         "pipe_cut": any_pipe_cut,
         "include_gasket": include_gasket,
         "material": lib_ctx.material_name(),

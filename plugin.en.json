@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.5.0",
+ "version": "0.5.1",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -1146,14 +1146,28 @@
        "default": 0,
        "unit": "mm"
       },
-      "start_flange_enabled": {
-       "type": "boolean",
-       "title": "Add Start Flange",
+      "end_flange_sides": {
+       "type": "string",
+       "title": "End Flange Placement",
+       "oneOf": [
+        {
+         "const": "both",
+         "title": "Both Ends (Start & End)"
+        },
+        {
+         "const": "start",
+         "title": "Start End Only"
+        },
+        {
+         "const": "end",
+         "title": "Finish End Only"
+        }
+       ],
+       "default": "both",
        "x-solidcraft-visible-when": {
         "field": "add_end_flange",
         "eq": true
-       },
-       "default": true
+       }
       },
       "start_flange_type_ks": {
        "$ref": "#/$defs/flange_ks_opt",
@@ -1166,8 +1180,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          },
          {
           "field": "standard",
@@ -1187,8 +1204,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          },
          {
           "field": "standard",
@@ -1208,20 +1228,14 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          }
         ]
        }
-      },
-      "end_flange_enabled": {
-       "type": "boolean",
-       "title": "Add End Flanges",
-       "x-solidcraft-visible-when": {
-        "field": "add_end_flange",
-        "eq": true
-       },
-       "default": true
       },
       "end_flange_type_ks": {
        "$ref": "#/$defs/flange_ks_opt",
@@ -1234,8 +1248,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          },
          {
           "field": "standard",
@@ -1255,8 +1272,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          },
          {
           "field": "standard",
@@ -1276,8 +1296,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          }
         ]
        }
@@ -1359,6 +1382,12 @@
        ],
        "default": "auto"
       },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-detect DN from Pipe OD",
+       "description": "Automatically selects matching nominal size when picking an existing pipe end or cylinder.",
+       "default": true
+      },
       "custom_t_ratio": {
        "type": "number",
        "title": "Path Ratio (0.0=Start ~ 1.0=End)",
@@ -1418,12 +1447,6 @@
        "title": "Standard",
        "default": "ks",
        "x-solidcraft-section": "2. Flange Spec & Type"
-      },
-      "auto_detect_dn": {
-       "type": "boolean",
-       "title": "Auto-detect DN from Pipe OD",
-       "description": "Automatically selects matching nominal size when picking an existing pipe end or cylinder.",
-       "default": true
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1510,7 +1533,7 @@
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_target",
        "title": "Select Target (Existing Pipe Cylinder / Pipe End / 3D Edge / Sketch Curve)",
-       "x-solidcraft-section": "1. Valve Type & Position",
+       "x-solidcraft-section": "1. Valve Type, Mating Flanges & Cut",
        "description": "Pick an existing pipe cylinder (auto-splits pipe), pipe end face/rim, 3D edge, or sketch curve."
       },
       "valve_type": {
@@ -1545,16 +1568,92 @@
        ],
        "default": "gate"
       },
-      "standard": {
-       "$ref": "#/$defs/std_opt",
-       "title": "Standard",
-       "default": "ks",
-       "x-solidcraft-section": "2. Standard & Mating Flanges"
+      "mating_flange_type": {
+       "type": "string",
+       "title": "Mating Pipe Flanges (Existing Pipe Side)",
+       "description": "Automatically attaches mating pipe flanges to both sides of the valve (Auto picks standard SO/WN).",
+       "oneOf": [
+        {
+         "const": "auto",
+         "title": "Auto Attach Both Mating Flanges (Std SO/WN)"
+        },
+        {
+         "const": "so",
+         "title": "Attach Both Slip-On (SO) Mating Flanges"
+        },
+        {
+         "const": "wn",
+         "title": "Attach Both Weld-Neck (WN) Mating Flanges"
+        },
+        {
+         "const": "none",
+         "title": "No Mating Flanges (Valve Only)"
+        }
+       ],
+       "default": "auto"
+      },
+      "pipe_cut_mode": {
+       "type": "string",
+       "title": "Existing Pipe Auto-Cut (Spool Split)",
+       "description": "When clicking an existing pipe cylinder, automatically cuts the pipe to fit the valve and mating flanges (including WN neck span).",
+       "oneOf": [
+        {
+         "const": "auto",
+         "title": "Auto-Cut Existing Pipe (Split Spool)"
+        },
+        {
+         "const": "none",
+         "title": "Do Not Cut Pipe (Keep Continuous)"
+        }
+       ],
+       "default": "auto"
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "Gasket Gap (mm)",
+       "x-solidcraft-visible-when": {
+        "field": "mating_flange_type",
+        "in": [
+         "auto",
+         "so",
+         "wn"
+        ]
+       },
+       "minimum": 0,
+       "maximum": 15,
+       "default": 2,
+       "unit": "mm"
+      },
+      "include_gasket": {
+       "type": "boolean",
+       "title": "Create Ring Gaskets (PTFE/EPDM)",
+       "default": false,
+       "x-solidcraft-visible-when": {
+        "field": "mating_flange_type",
+        "in": [
+         "auto",
+         "so",
+         "wn"
+        ]
+       }
+      },
+      "stem_angle_deg": {
+       "type": "number",
+       "title": "Handwheel / Lever Angle (deg)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0
       },
       "auto_detect_dn": {
        "type": "boolean",
        "title": "Auto-detect DN from Pipe OD",
        "default": true
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "default": "ks",
+       "x-solidcraft-section": "2. Standard, Placement & Material"
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -1628,41 +1727,6 @@
        "maximum": 2000,
        "default": 0,
        "unit": "mm"
-      },
-      "cut_existing_pipe": {
-       "type": "boolean",
-       "title": "Auto-cut Existing Pipe (Spool Split)",
-       "description": "Cuts the selected pipe body by valve face-to-face + gasket clearance so there is no overlap.",
-       "default": true
-      },
-      "stem_angle_deg": {
-       "type": "number",
-       "title": "Handwheel / Lever Angle (deg)",
-       "minimum": -180,
-       "maximum": 360,
-       "default": 0
-      },
-      "include_mating_flanges": {
-       "type": "boolean",
-       "title": "Auto-Attach Mating Flanges (Separate Bodies)",
-       "default": true
-      },
-      "gasket_gap": {
-       "type": "number",
-       "title": "Gasket Gap (mm)",
-       "x-solidcraft-visible-when": {
-        "field": "include_mating_flanges",
-        "eq": true
-       },
-       "minimum": 0,
-       "maximum": 15,
-       "default": 2,
-       "unit": "mm"
-      },
-      "include_gasket": {
-       "type": "boolean",
-       "title": "Create Ring Gaskets (PTFE/EPDM)",
-       "default": false
       },
       "material": {
        "$ref": "#/$defs/material_opt",
@@ -1749,6 +1813,11 @@
        ],
        "default": "straight"
       },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-detect DN from Pipe End OD",
+       "default": true
+      },
       "straight_length": {
        "type": "number",
        "title": "Extension / Branch Length (mm)",
@@ -1769,21 +1838,66 @@
        "title": "Branch Pipe Size (Equal / Reducing)",
        "description": "Choose 'Same as Main' for an equal branch or pick a smaller nominal size for a reducing branch.",
        "oneOf": [
-        { "const": "same", "title": "Same as Main Pipe (Equal Branch)" },
-        { "const": "15", "title": "15A / DN15 (1/2\")" },
-        { "const": "20", "title": "20A / DN20 (3/4\")" },
-        { "const": "25", "title": "25A / DN25 (1\")" },
-        { "const": "32", "title": "32A / DN32 (1-1/4\")" },
-        { "const": "40", "title": "40A / DN40 (1-1/2\")" },
-        { "const": "50", "title": "50A / DN50 (2\")" },
-        { "const": "65", "title": "65A / DN65 (2-1/2\")" },
-        { "const": "80", "title": "80A / DN80 (3\")" },
-        { "const": "100", "title": "100A / DN100 (4\")" },
-        { "const": "125", "title": "125A / DN125 (5\")" },
-        { "const": "150", "title": "150A / DN150 (6\")" },
-        { "const": "200", "title": "200A / DN200 (8\")" },
-        { "const": "250", "title": "250A / DN250 (10\")" },
-        { "const": "300", "title": "300A / DN300 (12\")" }
+        {
+         "const": "same",
+         "title": "Same as Main Pipe (Equal Branch)"
+        },
+        {
+         "const": "15",
+         "title": "15A / DN15 (1/2\")"
+        },
+        {
+         "const": "20",
+         "title": "20A / DN20 (3/4\")"
+        },
+        {
+         "const": "25",
+         "title": "25A / DN25 (1\")"
+        },
+        {
+         "const": "32",
+         "title": "32A / DN32 (1-1/4\")"
+        },
+        {
+         "const": "40",
+         "title": "40A / DN40 (1-1/2\")"
+        },
+        {
+         "const": "50",
+         "title": "50A / DN50 (2\")"
+        },
+        {
+         "const": "65",
+         "title": "65A / DN65 (2-1/2\")"
+        },
+        {
+         "const": "80",
+         "title": "80A / DN80 (3\")"
+        },
+        {
+         "const": "100",
+         "title": "100A / DN100 (4\")"
+        },
+        {
+         "const": "125",
+         "title": "125A / DN125 (5\")"
+        },
+        {
+         "const": "150",
+         "title": "150A / DN150 (6\")"
+        },
+        {
+         "const": "200",
+         "title": "200A / DN200 (8\")"
+        },
+        {
+         "const": "250",
+         "title": "250A / DN250 (10\")"
+        },
+        {
+         "const": "300",
+         "title": "300A / DN300 (12\")"
+        }
        ],
        "default": "same",
        "x-solidcraft-visible-when": {
@@ -1849,11 +1963,6 @@
        "$ref": "#/$defs/std_opt",
        "title": "Standard",
        "x-solidcraft-section": "2. Size & Schedule"
-      },
-      "auto_detect_dn": {
-       "type": "boolean",
-       "title": "Auto-detect DN from Pipe End OD",
-       "default": true
       },
       "dn": {
        "$ref": "#/$defs/dn_opt",
@@ -2113,9 +2222,24 @@
        "default": false,
        "x-solidcraft-section": "3. End Flanges (Pipe)"
       },
-      "start_flange_enabled": {
-       "type": "boolean",
-       "title": "Add Start Flange (Z=0)",
+      "end_flange_sides": {
+       "type": "string",
+       "title": "End Flange Placement",
+       "oneOf": [
+        {
+         "const": "both",
+         "title": "Both Ends (Start & End)"
+        },
+        {
+         "const": "start",
+         "title": "Start End Only"
+        },
+        {
+         "const": "end",
+         "title": "Finish End Only"
+        }
+       ],
+       "default": "both",
        "x-solidcraft-visible-when": {
         "all": [
          {
@@ -2127,8 +2251,7 @@
           "eq": true
          }
         ]
-       },
-       "default": true
+       }
       },
       "start_flange_type_ks": {
        "$ref": "#/$defs/flange_ks_opt",
@@ -2145,8 +2268,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          },
          {
           "field": "standard",
@@ -2170,8 +2296,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          },
          {
           "field": "standard",
@@ -2195,8 +2324,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          }
         ]
        }
@@ -2215,8 +2347,11 @@
           "eq": true
          },
          {
-          "field": "start_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "start"
+          ]
          }
         ]
        },
@@ -2224,23 +2359,6 @@
        "maximum": 12000,
        "default": 0,
        "unit": "mm"
-      },
-      "end_flange_enabled": {
-       "type": "boolean",
-       "title": "Add End Flange (Z=L)",
-       "x-solidcraft-visible-when": {
-        "all": [
-         {
-          "field": "category",
-          "eq": "pipe"
-         },
-         {
-          "field": "add_end_flange",
-          "eq": true
-         }
-        ]
-       },
-       "default": true
       },
       "end_flange_type_ks": {
        "$ref": "#/$defs/flange_ks_opt",
@@ -2257,8 +2375,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          },
          {
           "field": "standard",
@@ -2282,8 +2403,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          },
          {
           "field": "standard",
@@ -2307,8 +2431,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          }
         ]
        }
@@ -2327,8 +2454,11 @@
           "eq": true
          },
          {
-          "field": "end_flange_enabled",
-          "eq": true
+          "field": "end_flange_sides",
+          "in": [
+           "both",
+           "end"
+          ]
          }
         ]
        },

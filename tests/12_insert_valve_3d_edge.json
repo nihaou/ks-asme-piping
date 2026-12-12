@@ -10,7 +10,7 @@
     "standard": "ks",
     "dn": "50",
     "valve_position": "mid",
-    "include_mating_flanges": true,
+    "mating_flange_type": "auto",
     "material": "cast_iron",
     "part_source": "parametric"
   },

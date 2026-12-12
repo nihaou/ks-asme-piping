@@ -1,0 +1,36 @@
+{
+  "entry": "insert-valve",
+  "description": "Insert ASME CL150 Butterfly Valve with Weld-Neck (WN) mating flanges on ExistingPipe cylinder face verifying WN butt-weld spool cut",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "valve_type": "butterfly",
+    "mating_flange_type": "wn",
+    "pipe_cut_mode": "auto",
+    "gasket_gap": 2.0,
+    "include_gasket": false,
+    "standard": "asme",
+    "rating_asme": "CL150",
+    "auto_detect_dn": false,
+    "dn": "50",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "pipe_cylinder",
+        "dn": 50,
+        "mating_flange_type": "wn",
+        "pipe_cut": true,
+        "valve_type": "butterfly"
+      }
+    },
+    "model": {
+      "body_count": 5
+    }
+  }
+}

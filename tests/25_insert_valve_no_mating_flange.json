@@ -1,0 +1,32 @@
+{
+  "entry": "insert-valve",
+  "description": "Insert KS 10K Gate Valve with mating_flange_type=none and pipe_cut_mode=auto on ExistingPipe verifying valve-only flush cut (3 bodies)",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "valve_type": "gate",
+    "mating_flange_type": "none",
+    "pipe_cut_mode": "auto",
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "pipe_cylinder",
+        "dn": 50,
+        "mating_flange_type": "none",
+        "pipe_cut": true,
+        "valve_type": "gate"
+      }
+    },
+    "model": {
+      "body_count": 3
+    }
+  }
+}

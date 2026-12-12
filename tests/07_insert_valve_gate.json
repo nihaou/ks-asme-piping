@@ -7,7 +7,7 @@
     "standard": "ks",
     "dn": "50",
     "valve_type": "gate",
-    "include_mating_flanges": true,
+    "mating_flange_type": "auto",
     "part_source": "parametric"
   },
   "expect": {

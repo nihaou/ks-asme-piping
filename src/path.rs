@@ -10,7 +10,7 @@
 //! - `resolve_straight_segments`: 형강 경로 배치용 직선 세그먼트(스케치 직선 `sketch.inspect` + 3D 모서리 `model.edges`) 추출.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::craft::plugin::log::{self, Level};
 use crate::craft::plugin::types::{FieldFailure, PluginError};
@@ -260,6 +260,59 @@ pub fn hide_browser_items(items: &[&str]) {
     );
 }
 
+/// 현재 문서(`document.inspect`)에 이미 등록된 타임라인 피처·스케치·바디 이름을 모두 수집합니다.
+pub fn collect_existing_document_names() -> HashSet<String> {
+    let mut used = HashSet::new();
+    let Ok(doc) = run_cmd("document.inspect", json!({})) else {
+        return used;
+    };
+    for key in ["timeline", "sketches", "bodies"] {
+        if let Some(arr) = doc.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                    used.insert(name.to_string());
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `used` 집합에 이미 존재하는 이름과 충돌하지 않는 고유 접두사(`{base}`, `{base} #2`, `{base} #3`, ...)를 산출하고
+/// 예약된 모든 파생 이름(`{candidate}` 및 `{candidate} {suf}`)을 `used`에 등록합니다.
+pub fn allocate_unique_prefix(
+    base: &str,
+    suffixes: &[&str],
+    used: &mut HashSet<String>,
+) -> String {
+    let mut n = 1_usize;
+    loop {
+        let candidate = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base} #{n}")
+        };
+        let conflict = used.contains(&candidate)
+            || suffixes
+                .iter()
+                .any(|s| used.contains(&format!("{candidate} {s}")));
+        if !conflict {
+            used.insert(candidate.clone());
+            for s in suffixes {
+                used.insert(format!("{candidate} {s}"));
+            }
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// 현재 문서 루트 타임라인과 충돌하지 않는 고유 접두사(`{base}` 또는 `{base} #N`)를 단발성으로 반환합니다.
+pub fn unique_root_prefix(base: &str, suffixes: &[&str]) -> String {
+    let mut used = collect_existing_document_names();
+    allocate_unique_prefix(base, suffixes, &mut used)
+}
+
 /// `PathAnchor`의 정확한 월드 `(origin, unit_normal)`을 반환합니다.
 /// - `OriginNormal`은 기준 평면을 전혀 만들지 않고 즉시 반환합니다.
 /// - `SketchCurve`/`BodyEdge`는 `construct.plane.along_path` + `sketch.inspect`로 월드 좌표를 추출한 뒤
@@ -271,9 +324,10 @@ pub fn resolve_anchor_frame(
     if let PathAnchor::OriginNormal { origin, normal } = anchor {
         return Ok((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
     }
-    let temp_pl = format!("{tag} _RefPl");
+    let safe_tag = unique_root_prefix(tag, &["_RefPl", "_RefSk"]);
+    let temp_pl = format!("{safe_tag} _RefPl");
     create_anchor_plane(anchor, &temp_pl)?;
-    let probe_sk = format!("{tag} _RefSk");
+    let probe_sk = format!("{safe_tag} _RefSk");
     run_cmd("sketch.create", json!({ "plane": temp_pl, "name": probe_sk }))?;
     run_cmd("sketch.finish", json!({}))?;
     let info = run_cmd("sketch.inspect", json!({ "sketch": probe_sk }))?;
@@ -1602,5 +1656,17 @@ mod tests {
         let (u90, _, _) = orthonormal_frame([1.0, 0.0, 0.0], 90.0);
         assert!(dot3(u0, u90).abs() < 1e-9);
         assert!(dot3(u90, n).abs() < 1e-9);
+    }
+
+    #[test]
+    fn allocate_unique_prefix_avoids_suffix_collisions() {
+        let mut used = HashSet::new();
+        used.insert("Valve GATE KS 10K DN50 PipeCutSk".to_string());
+        let first = allocate_unique_prefix("Valve GATE KS 10K DN50", &["PipeCutSk", "_RefPl"], &mut used);
+        assert_eq!(first, "Valve GATE KS 10K DN50 #2");
+        let second = allocate_unique_prefix("Valve GATE KS 10K DN50", &["PipeCutSk", "_RefPl"], &mut used);
+        assert_eq!(second, "Valve GATE KS 10K DN50 #3");
+        assert!(used.contains("Valve GATE KS 10K DN50 #2 PipeCutSk"));
+        assert!(used.contains("Valve GATE KS 10K DN50 #3 _RefPl"));
     }
 }

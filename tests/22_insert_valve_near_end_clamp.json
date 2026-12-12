@@ -10,8 +10,8 @@
     "standard": "ks",
     "auto_detect_dn": true,
     "valve_position": "auto",
-    "cut_existing_pipe": true,
-    "include_mating_flanges": true,
+    "pipe_cut_mode": "auto",
+    "mating_flange_type": "auto",
     "gasket_gap": 2.0,
     "part_source": "parametric"
   },

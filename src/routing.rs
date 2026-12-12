@@ -12,9 +12,9 @@ use crate::craft::plugin::log::{self, Level};
 use crate::craft::plugin::types::PluginError;
 use crate::library::{MaterialPreset, PipingLibraryContext};
 use crate::path::{
-    add3, create_sketch_on_frame, create_sketch_on_normal, orthonormal_frame,
-    resolve_anchor_frame, resolve_pipe_targets, resolve_straight_segments, scale3, PathAnchor,
-    PipePickTarget,
+    add3, allocate_unique_prefix, collect_existing_document_names, create_sketch_on_frame,
+    create_sketch_on_normal, orthonormal_frame, resolve_anchor_frame, resolve_pipe_targets,
+    resolve_straight_segments, scale3, unique_root_prefix, PathAnchor, PipePickTarget,
 };
 use crate::specs::{
     detect_dn_from_diameter, find_angle, find_channel, find_fitting, find_flange, find_hbeam,
@@ -63,7 +63,8 @@ pub fn create_ring_gasket(
     let g_id = pipe_id.max(4.0).min(g_od - 4.0);
     let pn = format!("GSK-{std_str}-{rating}-DN{dn}-T{thickness:.1}");
     let desc = format!("Gasket {std_str} {rating} DN{dn} t{thickness:.1}mm ({std_code})");
-    let body_name = format!("Gasket {std_str} {rating} DN{dn} [{label_prefix}]");
+    let raw_body_name = format!("Gasket {std_str} {rating} DN{dn} [{label_prefix}]");
+    let body_name = unique_root_prefix(&raw_body_name, &[]);
 
     let (a_orig, a_norm) = resolve_anchor_frame(anchor, &body_name)?;
     let start_orig = add3(a_orig, scale3(a_norm, center_axial_offset - thickness * 0.5));
@@ -140,7 +141,8 @@ pub fn cut_existing_pipe_at_frame(
         return Ok(());
     }
     let start_pt = add3(cut_center, scale3(cut_axis, -cut_span_mm * 0.5));
-    let sk_name = format!("{prefix} PipeCutSk");
+    let safe_prefix = unique_root_prefix(prefix, &["PipeCutSk", "PipeSpoolCut"]);
+    let sk_name = format!("{safe_prefix} PipeCutSk");
     create_sketch_on_normal(start_pt, cut_axis, &sk_name)?;
     run_cmd(
         "sketch.circle.center",
@@ -153,7 +155,7 @@ pub fn cut_existing_pipe_at_frame(
             "distance": cut_span_mm,
             "operation": "cut",
             "targets": [target_pipe_body],
-            "name": format!("{prefix} PipeSpoolCut")
+            "name": format!("{safe_prefix} PipeSpoolCut")
         }),
     )?;
     crate::path::hide_browser_items(&[&sk_name]);
@@ -488,6 +490,7 @@ pub fn extend_pipe_entry(
     let mut resolved_dns: Vec<u16> = Vec::new();
     let mut main_pipe_tapped = false;
     let mut resolved_ext_type = ext_type;
+    let mut used_names = collect_existing_document_names();
 
     for (idx, pick) in picks.into_iter().enumerate() {
         let tag = format!("Ext{}", idx + 1);
@@ -564,9 +567,14 @@ pub fn extend_pipe_entry(
 
             let (branch_dir, _, _) = orthonormal_frame(axis_dir, bend_angle_deg);
 
-            let comp_label = format!(
+            let base_comp_label = format!(
                 "BranchTap {std_str} DN{main_dn}xDN{branch_dn} SCH{} L{branch_len:.0} [{tag}]",
                 branch_spec.sch
+            );
+            let comp_label = allocate_unique_prefix(
+                &base_comp_label,
+                &["MainTapSk", "MainTapHole"],
+                &mut used_names,
             );
             let pn = format!(
                 "TAP-{std_str}-DN{main_dn}xDN{branch_dn}-SCH{}-L{branch_len:.0}",
@@ -648,7 +656,8 @@ pub fn extend_pipe_entry(
 
             // 4) 기존 본관 외벽에 분기 유로 홀 관통 (선택 시)
             if cut_main_tap && b_id > 0.5 {
-                let tap_sk = format!("{comp_label} MainTapSk");
+                let safe_tap = unique_root_prefix(&comp_label, &["MainTapSk", "MainTapHole"]);
+                let tap_sk = format!("{safe_tap} MainTapSk");
                 create_sketch_on_normal(tap_origin, branch_dir, &tap_sk)?;
                 run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": b_id * 0.5 }))?;
                 run_cmd("sketch.finish", json!({}))?;
@@ -658,7 +667,7 @@ pub fn extend_pipe_entry(
                         "distance": main_od * 0.65,
                         "operation": "cut",
                         "targets": [main_body],
-                        "name": format!("{comp_label} MainTapHole")
+                        "name": format!("{safe_tap} MainTapHole")
                     }),
                 )?;
                 crate::path::hide_browser_items(&[&tap_sk]);
@@ -767,7 +776,8 @@ pub fn extend_pipe_entry(
 
         match ext_type {
             "straight" => {
-                let comp_label = format!("Pipe {std_str} DN{dn} SCH{} L{straight_len:.0} [{tag}]", pspec.sch);
+                let base_label = format!("Pipe {std_str} DN{dn} SCH{} L{straight_len:.0} [{tag}]", pspec.sch);
+                let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
                 let pn = format!("PIPE-{std_str}-DN{dn}-SCH{}-L{straight_len:.0}", pspec.sch);
                 let std_code = if std == Standard::Asme { "ASME B36.10" } else { "KS D 3507 (SPP)" };
                 let desc = format!("Pipe {std_str} DN{dn} SCH{} L{straight_len:.0}mm ({std_code})", pspec.sch);
@@ -845,7 +855,8 @@ pub fn extend_pipe_entry(
                 };
                 let angle_deg = if is_90 { 90.0_f64 } else { 45.0_f64 };
                 let rad_tag = if rad_mode == "sr" { "SR" } else { "LR" };
-                let comp_label = format!("Elbow{} {rad_tag} {std_str} DN{dn} SCH{} [{tag}]", angle_deg as u16, pspec.sch);
+                let base_label = format!("Elbow{} {rad_tag} {std_str} DN{dn} SCH{} [{tag}]", angle_deg as u16, pspec.sch);
+                let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
                 let pn = format!("ELB{}-{rad_tag}-{std_str}-DN{dn}-SCH{}", angle_deg as u16, pspec.sch);
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
                 let desc = format!("Elbow {}deg {rad_tag} {std_str} DN{dn} SCH{} ({std_code})", angle_deg as u16, pspec.sch);
@@ -945,7 +956,8 @@ pub fn extend_pipe_entry(
                 let od2 = pspec2.od;
                 let id2 = pspec2.id();
 
-                let comp_label = format!("Reducer {std_str} DN{dn}xDN{dn2} SCH{} [{tag}]", pspec.sch);
+                let base_label = format!("Reducer {std_str} DN{dn}xDN{dn2} SCH{} [{tag}]", pspec.sch);
+                let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
                 let pn = format!("RED-{std_str}-DN{dn}xDN{dn2}-SCH{}", pspec.sch);
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
                 let desc = format!("Concentric Reducer {std_str} DN{dn}xDN{dn2} SCH{} ({std_code})", pspec.sch);
@@ -1071,7 +1083,8 @@ pub fn extend_pipe_entry(
                 let dome_h = (cap_e - skirt_h).max(8.0);
                 let top_r = (od * 0.34).max(4.0);
 
-                let comp_label = format!("Cap {std_str} DN{dn} SCH{} [{tag}]", pspec.sch);
+                let base_label = format!("Cap {std_str} DN{dn} SCH{} [{tag}]", pspec.sch);
+                let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
                 let pn = format!("CAP-{std_str}-DN{dn}-SCH{}", pspec.sch);
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
                 let desc = format!("Pipe End Cap {std_str} DN{dn} SCH{} ({std_code})", pspec.sch);

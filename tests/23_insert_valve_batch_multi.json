@@ -10,7 +10,7 @@
     "valve_type": "ball",
     "standard": "ks",
     "auto_detect_dn": true,
-    "include_mating_flanges": true,
+    "mating_flange_type": "auto",
     "gasket_gap": 2.0,
     "material": "cast_iron",
     "part_source": "parametric"

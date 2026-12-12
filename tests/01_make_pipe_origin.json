@@ -8,8 +8,7 @@
     "schedule_ks": "40",
     "pipe_length": 1000,
     "add_end_flange": true,
-    "start_flange_enabled": true,
-    "end_flange_enabled": true,
+    "end_flange_sides": "both",
     "part_source": "parametric"
   },
   "expect": {
