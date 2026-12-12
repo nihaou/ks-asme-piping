@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.4.0",
+ "version": "0.5.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "KS/ASME piping & steel plugin: sketch/3D-edge routing, pipe end/cylinder flange & auto-splitting valve placement, pipe-end extension, steel-along-path, PBR materials & live BOM.",
+ "description": "KS/ASME piping & steel plugin: sketch/3D-edge routing, pipe end/mid-pipe flange & batch valve insert (auto-cut), pipe extend & 90° branch tap, PBR materials & live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -486,6 +486,7 @@
      "route-pipe",
      "attach-flange",
      "insert-valve",
+     "extend-pipe",
      "make"
     ]
    }
@@ -1314,45 +1315,49 @@
     ],
     "input_schema": {
      "type": "object",
-     "title": "Attach Flange on Path (End / Mating Pair)",
+     "title": "Attach Flange (Pipe End / Mid-Pipe Insert)",
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_target",
        "title": "Select Target (Pipe End Face / Pipe Cylinder / Rim Edge / Sketch Curve)",
        "x-solidcraft-section": "1. Path & Attachment Position",
-       "description": "Pick one or more pipe end faces, circular rims, pipe cylinders, 3D edges, or sketch curves."
+       "description": "Pick pipe end faces/rims (multi-select), a pipe cylinder wall (mid-pipe insert with auto spool cut), 3D edges, or sketch curves."
       },
       "attach_position": {
        "type": "string",
        "title": "Flange Placement Position",
        "oneOf": [
         {
+         "const": "auto",
+         "title": "Auto (End→End / Pipe Wall→Mid-Pipe Click)"
+        },
+        {
+         "const": "click",
+         "title": "Click Point (Mid-Pipe Insert on Cylinder)"
+        },
+        {
+         "const": "mid",
+         "title": "Segment Midpoint (t=0.5)"
+        },
+        {
          "const": "end",
-         "title": "Curve End (t=1.0)"
+         "title": "End (t=1.0)"
         },
         {
          "const": "start",
-         "title": "Curve Start (t=0.0)"
+         "title": "Start (t=0.0)"
         },
         {
          "const": "both",
          "title": "Both Ends"
         },
         {
-         "const": "mid",
-         "title": "Curve Midpoint (t=0.5)"
-        },
-        {
          "const": "custom_t",
          "title": "Custom Ratio Position (0-1)"
-        },
-        {
-         "const": "click",
-         "title": "Click Point (Pipe Cylinder)"
         }
        ],
-       "default": "end"
+       "default": "auto"
       },
       "custom_t_ratio": {
        "type": "number",
@@ -1378,18 +1383,26 @@
        "title": "Flip Flange Direction",
        "default": false
       },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "Auto-cut Existing Pipe (Mid-Pipe Spool Split)",
+       "description": "Cuts the selected pipe body by the flange/gasket span when inserting mid-pipe on a cylinder.",
+       "default": true
+      },
+      "auto_pair_mid_pipe": {
+       "type": "boolean",
+       "title": "Auto Mating Flange Pair on Mid-Pipe Insert",
+       "description": "Automatically places a facing pair of flanges on both split spool ends when inserting mid-pipe.",
+       "default": true
+      },
       "pair_mating_flange": {
        "type": "boolean",
-       "title": "Mating Flange Pair (with Gasket Gap)",
+       "title": "Mating Flange Pair (Always 2 Flanges)",
        "default": false
       },
       "gasket_gap": {
        "type": "number",
-       "title": "Gasket Gap (mm)",
-       "x-solidcraft-visible-when": {
-        "field": "pair_mating_flange",
-        "eq": true
-       },
+       "title": "Gasket Gap / Thickness (mm)",
        "minimum": 0,
        "maximum": 20,
        "default": 3,
@@ -1571,27 +1584,31 @@
        "title": "Valve Placement Position",
        "oneOf": [
         {
+         "const": "auto",
+         "title": "Auto (Pipe Wall→Click / Path→Center)"
+        },
+        {
          "const": "click",
          "title": "Click Point (Pipe Cylinder)"
         },
         {
          "const": "mid",
-         "title": "Curve Center (t=0.5)"
+         "title": "Segment Midpoint (t=0.5)"
         },
         {
          "const": "start",
-         "title": "Curve Start (t=0.0)"
+         "title": "Start (t=0.0)"
         },
         {
          "const": "end",
-         "title": "Curve End (t=1.0)"
+         "title": "End (t=1.0)"
         },
         {
          "const": "custom_t",
          "title": "Custom Ratio Position (0-1)"
         }
        ],
-       "default": "mid"
+       "default": "auto"
       },
       "custom_t_ratio": {
        "type": "number",
@@ -1670,19 +1687,19 @@
      {
       "kind": "menu",
       "name": "Plugins",
-      "label": "KS/ASME Attach Flange"
+      "label": "KS/ASME Extend & Branch Pipe"
      },
      {
       "kind": "ribbon",
       "name": "Model",
-      "label": "KS/ASME Attach Flange",
+      "label": "KS/ASME Extend & Branch Pipe",
       "model_group": false
      }
     ],
     "input_schema": {
      "type": "object",
-     "title": "Extend from Pipe End (Straight / Elbow / Reducer / Cap)",
-     "description": "Click existing pipe end face(s) or circular rim(s) to continue routing without creating a sketch.",
+     "title": "Extend Pipe End & 90° Pipe-Wall Branch Tap",
+     "description": "Click pipe end face(s)/rim(s) to extend with straight, elbow, reducer, or cap; click a pipe cylinder wall to tap a 90° branch pipe with saddle cut.",
      "x-solidcraft-icon": "icons/extend_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "required": [
@@ -1692,12 +1709,12 @@
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_end",
        "minItems": 1,
-       "title": "Select Pipe End (End Face / Circular Rim)",
-       "x-solidcraft-section": "1. Pipe End & Extension Type"
+       "title": "Select Target (Pipe End Face / Rim / Pipe Cylinder Wall)",
+       "x-solidcraft-section": "1. Pipe Target & Extension / Branch Type"
       },
       "extend_type": {
        "type": "string",
-       "title": "Extension Type",
+       "title": "Extension / Branch Type",
        "oneOf": [
         {
          "const": "straight",
@@ -1723,20 +1740,64 @@
          "const": "cap",
          "title": "Pipe End Cap",
          "x-solidcraft-icon": "icons/flange_bl.svg"
+        },
+        {
+         "const": "branch_tap",
+         "title": "90° Pipe-Wall Branch Tap (Click Cylinder)",
+         "x-solidcraft-icon": "icons/tee.svg"
         }
        ],
        "default": "straight"
       },
       "straight_length": {
        "type": "number",
-       "title": "Extension Length (mm)",
+       "title": "Extension / Branch Length (mm)",
        "minimum": 2,
        "maximum": 20000,
        "default": 500,
        "unit": "mm",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "straight"
+        "in": [
+         "straight",
+         "branch_tap"
+        ]
+       }
+      },
+      "branch_dn": {
+       "type": "string",
+       "title": "Branch Pipe Size (Equal / Reducing)",
+       "description": "Choose 'Same as Main' for an equal branch or pick a smaller nominal size for a reducing branch.",
+       "oneOf": [
+        { "const": "same", "title": "Same as Main Pipe (Equal Branch)" },
+        { "const": "15", "title": "15A / DN15 (1/2\")" },
+        { "const": "20", "title": "20A / DN20 (3/4\")" },
+        { "const": "25", "title": "25A / DN25 (1\")" },
+        { "const": "32", "title": "32A / DN32 (1-1/4\")" },
+        { "const": "40", "title": "40A / DN40 (1-1/2\")" },
+        { "const": "50", "title": "50A / DN50 (2\")" },
+        { "const": "65", "title": "65A / DN65 (2-1/2\")" },
+        { "const": "80", "title": "80A / DN80 (3\")" },
+        { "const": "100", "title": "100A / DN100 (4\")" },
+        { "const": "125", "title": "125A / DN125 (5\")" },
+        { "const": "150", "title": "150A / DN150 (6\")" },
+        { "const": "200", "title": "200A / DN200 (8\")" },
+        { "const": "250", "title": "250A / DN250 (10\")" },
+        { "const": "300", "title": "300A / DN300 (12\")" }
+       ],
+       "default": "same",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "branch_tap"
+       }
+      },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "Auto-cut Tap Hole in Main Pipe Wall",
+       "default": true,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "branch_tap"
        }
       },
       "elbow_radius": {
@@ -1762,7 +1823,7 @@
       },
       "bend_angle_deg": {
        "type": "number",
-       "title": "Bend Direction Angle (deg, 0°=+Z Up)",
+       "title": "Bend / Branch Angle (deg, 0°=+Z Up)",
        "minimum": -180,
        "maximum": 360,
        "default": 0,
@@ -1770,7 +1831,8 @@
         "field": "extend_type",
         "in": [
          "elbow90",
-         "elbow45"
+         "elbow45",
+         "branch_tap"
         ]
        }
       },
@@ -1824,7 +1886,8 @@
          "straight",
          "elbow90",
          "elbow45",
-         "reducer"
+         "reducer",
+         "branch_tap"
         ]
        }
       },
@@ -2915,7 +2978,8 @@
    "component.hide_history",
    "component.insert_design",
    "occurrence.copy",
-   "occurrence.align",
+   "occurrence.move",
+   "browser.visibility",
    "plugin.preview",
    "document.inspect",
    "inspect.measure",

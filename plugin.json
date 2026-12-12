@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.4.0",
+ "version": "0.5.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "스케치 선분·3D 바디 모서리 배관 라우팅, 파이프 끝단·원통면 플랜지 부착, 기존 파이프 자동 절단 밸브 삽입(핸드휠/레버·가스켓), 끝단 이어 붙이기(직관/엘보/리듀서/캡), 경로 형강 배치 및 실시간 BOM 패널을 지원하는 KS/ASME 배관 플러그인입니다.",
+ "description": "스케치·3D 모서리 배관 라우팅, 파이프 끝단·중간 플랜지/밸브 일괄 삽입(자동 절단), 끝단 연장·외벽 분기(Tap), 경로 형강, PBR 재질 및 실시간 BOM 합산을 지원하는 KS/ASME 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -486,6 +486,7 @@
      "route-pipe",
      "attach-flange",
      "insert-valve",
+     "extend-pipe",
      "make"
     ]
    }
@@ -1314,45 +1315,49 @@
     ],
     "input_schema": {
      "type": "object",
-     "title": "경로 플랜지 부착 (끝단/맞댐쌍)",
+     "title": "파이프·경로 플랜지 부착 (끝단 / 중간 삽입)",
      "x-solidcraft-field-order": "declared",
      "properties": {
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_target",
        "title": "대상 선택 (파이프 끝단 면 / 원통면 / 원형 모서리 / 스케치 선분)",
        "x-solidcraft-section": "1. 부착 경로 및 위치",
-       "description": "기존 파이프의 끝단 면·원형 모서리(다중 선택 가능), 파이프 원통 외벽, 3D 모서리 또는 스케치 선분을 클릭하세요."
+       "description": "기존 파이프의 끝단 면·원형 모서리(다중 선택), 파이프 원통 외벽(중간 삽입·자동 절단), 3D 모서리 또는 스케치 선분을 클릭하세요."
       },
       "attach_position": {
        "type": "string",
        "title": "플랜지 부착 위치",
        "oneOf": [
         {
+         "const": "auto",
+         "title": "자동 (끝단→끝단 / 파이프 원통면→클릭 중간 삽입)"
+        },
+        {
+         "const": "click",
+         "title": "클릭 위치 (파이프 원통면 클릭 지점 중간 삽입)"
+        },
+        {
+         "const": "mid",
+         "title": "구간 정중앙 (t=0.5)"
+        },
+        {
          "const": "end",
-         "title": "선 끝점 (t=1.0)"
+         "title": "끝점 (t=1.0)"
         },
         {
          "const": "start",
-         "title": "선 시작점 (t=0.0)"
+         "title": "시작점 (t=0.0)"
         },
         {
          "const": "both",
          "title": "양 끝단 모두"
         },
         {
-         "const": "mid",
-         "title": "선 중간 지점 (t=0.5)"
-        },
-        {
          "const": "custom_t",
          "title": "사용자 비율 위치 (0~1)"
-        },
-        {
-         "const": "click",
-         "title": "클릭 위치 (파이프 원통면 클릭 지점)"
         }
        ],
-       "default": "end"
+       "default": "auto"
       },
       "custom_t_ratio": {
        "type": "number",
@@ -1378,18 +1383,26 @@
        "title": "플랜지 방향 반전",
        "default": false
       },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "기존 파이프 자동 절단 (중간 삽입 시 스풀 분할)",
+       "description": "파이프 원통면 중간에 플랜지를 삽입할 때 맞댐 플랜지·가스켓 폭만큼 기존 파이프를 자동 절단합니다.",
+       "default": true
+      },
+      "auto_pair_mid_pipe": {
+       "type": "boolean",
+       "title": "파이프 중간 삽입 시 맞댐 쌍 플랜지 자동 생성",
+       "description": "파이프 중간에 삽입할 때 양쪽 분할 스풀에 맞댐 플랜지 2매를 자동 배치합니다(단일 플랜지 원할 시 해제).",
+       "default": true
+      },
       "pair_mating_flange": {
        "type": "boolean",
-       "title": "맞댐 쌍 플랜지 (가스켓 간격 포함)",
+       "title": "맞댐 쌍 플랜지 (끝단 포함 항상 2매 생성)",
        "default": false
       },
       "gasket_gap": {
        "type": "number",
-       "title": "가스켓 간격 (mm)",
-       "x-solidcraft-visible-when": {
-        "field": "pair_mating_flange",
-        "eq": true
-       },
+       "title": "가스켓 간격 / 두께 (mm)",
        "minimum": 0,
        "maximum": 20,
        "default": 3,
@@ -1571,27 +1584,31 @@
        "title": "밸브 배치 위치",
        "oneOf": [
         {
+         "const": "auto",
+         "title": "자동 (파이프 원통면→클릭 지점 / 경로→정중앙)"
+        },
+        {
          "const": "click",
          "title": "클릭 위치 (파이프 원통면 클릭 지점)"
         },
         {
          "const": "mid",
-         "title": "선 중앙 (t=0.5)"
+         "title": "구간 정중앙 (t=0.5)"
         },
         {
          "const": "start",
-         "title": "선 시작점 (t=0.0)"
+         "title": "시작점 (t=0.0)"
         },
         {
          "const": "end",
-         "title": "선 끝점 (t=1.0)"
+         "title": "끝점 (t=1.0)"
         },
         {
          "const": "custom_t",
          "title": "사용자 비율 위치 (0~1)"
         }
        ],
-       "default": "mid"
+       "default": "auto"
       },
       "custom_t_ratio": {
        "type": "number",
@@ -1670,19 +1687,19 @@
      {
       "kind": "menu",
       "name": "Plugins",
-      "label": "KS·ASME 플랜지 부착"
+      "label": "KS·ASME 파이프 연장·분기"
      },
      {
       "kind": "ribbon",
       "name": "Model",
-      "label": "KS·ASME 플랜지 부착",
+      "label": "KS·ASME 파이프 연장·분기",
       "model_group": false
      }
     ],
     "input_schema": {
      "type": "object",
-     "title": "파이프 끝단 이어 붙이기 (직관 · 엘보 · 리듀서 · 캡)",
-     "description": "스케치 없이 기존 파이프 끝단 면 또는 원형 모서리를 클릭해 직관·90°/45° 엘보·리듀서·캡을 연속으로 이어 붙입니다.",
+     "title": "파이프 끝단 연장 · 외벽 90° 분기 (직관·엘보·리듀서·캡·분기)",
+     "description": "파이프 끝단 면/원형 모서리를 클릭하면 직관·엘보·리듀서·캡을 이어 붙이고, 파이프 원통 외벽을 클릭하면 90° 분기 지관(Branch Tap)을 자동 생성합니다.",
      "x-solidcraft-icon": "icons/extend_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "required": [
@@ -1692,12 +1709,12 @@
       "path_selection": {
        "$ref": "#/$defs/pick_pipe_end",
        "minItems": 1,
-       "title": "파이프 끝단 선택 (끝단 평면 / 원형 모서리)",
-       "x-solidcraft-section": "1. 파이프 끝단 및 연장 유형"
+       "title": "대상 선택 (파이프 끝단 면·원형 모서리 / 외벽 원통면)",
+       "x-solidcraft-section": "1. 파이프 선택 및 연장·분기 유형"
       },
       "extend_type": {
        "type": "string",
-       "title": "연장 부재 유형",
+       "title": "연장 / 분기 부재 유형",
        "oneOf": [
         {
          "const": "straight",
@@ -1723,20 +1740,64 @@
          "const": "cap",
          "title": "엔드 캡 마감 (Pipe Cap)",
          "x-solidcraft-icon": "icons/flange_bl.svg"
+        },
+        {
+         "const": "branch_tap",
+         "title": "외벽 90° 분기 지관 (Branch Tap · 원통면 클릭)",
+         "x-solidcraft-icon": "icons/tee.svg"
         }
        ],
        "default": "straight"
       },
       "straight_length": {
        "type": "number",
-       "title": "연장 직관 길이 (mm)",
+       "title": "연장 / 분기 직관 길이 (mm)",
        "minimum": 2,
        "maximum": 20000,
        "default": 500,
        "unit": "mm",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "straight"
+        "in": [
+         "straight",
+         "branch_tap"
+        ]
+       }
+      },
+      "branch_dn": {
+       "type": "string",
+       "title": "분기 지관 호칭경 (동경 / 이경)",
+       "description": "비워 두거나 '본관과 동일'을 선택하면 본관과 같은 관경(동경 T)으로 분기됩니다.",
+       "oneOf": [
+        { "const": "same", "title": "본관과 동일 (동경 분기)" },
+        { "const": "15", "title": "15A / DN15 (1/2\")" },
+        { "const": "20", "title": "20A / DN20 (3/4\")" },
+        { "const": "25", "title": "25A / DN25 (1\")" },
+        { "const": "32", "title": "32A / DN32 (1-1/4\")" },
+        { "const": "40", "title": "40A / DN40 (1-1/2\")" },
+        { "const": "50", "title": "50A / DN50 (2\")" },
+        { "const": "65", "title": "65A / DN65 (2-1/2\")" },
+        { "const": "80", "title": "80A / DN80 (3\")" },
+        { "const": "100", "title": "100A / DN100 (4\")" },
+        { "const": "125", "title": "125A / DN125 (5\")" },
+        { "const": "150", "title": "150A / DN150 (6\")" },
+        { "const": "200", "title": "200A / DN200 (8\")" },
+        { "const": "250", "title": "250A / DN250 (10\")" },
+        { "const": "300", "title": "300A / DN300 (12\")" }
+       ],
+       "default": "same",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "branch_tap"
+       }
+      },
+      "cut_existing_pipe": {
+       "type": "boolean",
+       "title": "본관 외벽 분기 유로 홀 자동 관통",
+       "default": true,
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "branch_tap"
        }
       },
       "elbow_radius": {
@@ -1762,7 +1823,7 @@
       },
       "bend_angle_deg": {
        "type": "number",
-       "title": "엘보 꺾임 방향각 (deg, 0°=위쪽 +Z)",
+       "title": "엘보 / 분기 방향각 (deg, 0°=위쪽 +Z)",
        "minimum": -180,
        "maximum": 360,
        "default": 0,
@@ -1770,7 +1831,8 @@
         "field": "extend_type",
         "in": [
          "elbow90",
-         "elbow45"
+         "elbow45",
+         "branch_tap"
         ]
        }
       },
@@ -1824,7 +1886,8 @@
          "straight",
          "elbow90",
          "elbow45",
-         "reducer"
+         "reducer",
+         "branch_tap"
         ]
        }
       },
@@ -2915,7 +2978,8 @@
    "component.hide_history",
    "component.insert_design",
    "occurrence.copy",
-   "occurrence.align",
+   "occurrence.move",
+   "browser.visibility",
    "plugin.preview",
    "document.inspect",
    "inspect.measure",

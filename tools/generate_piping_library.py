@@ -266,6 +266,24 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
     is_rf = (facing == "rf")
     bname = f"Flange_{std.upper()}_{rating}_{ftype.upper()}_{facing.upper()}"
 
+    def raw_so_z_end(sp):
+        rf_h = sp["rf_h"] if is_rf else 0.0
+        z_rf = rf_h
+        z_back = sp["tf"] if std == "ks" else (rf_h + sp["tf"])
+        y_so = sp["y_so"]
+        if std == "ks":
+            return max(y_so, z_back), z_back
+        elif sp["rating"] in ("CL150", "CL300"):
+            return (y_so if is_rf else max(y_so - sp["rf_h"], z_back)), z_back
+        else:
+            return z_rf + y_so, z_back
+
+    # KS 10K SOP 평판 플랜지(y_so == tf)는 허브가 없으므로 불필요한 0.5mm 돌출 없이 정확한 tf 두께로 생성
+    so_has_hub = (
+        ftype == "so"
+        and any(raw_so_z_end(sp)[0] > raw_so_z_end(sp)[1] + 0.05 for sp in group_specs)
+    )
+
     def flange_vals(sp):
         rf_h = sp["rf_h"] if is_rf else 0.0
         if std == "ks":
@@ -274,22 +292,19 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
             z_rf, z_back = rf_h, rf_h + sp["tf"]
 
         if ftype == "so":
-            y_so = sp["y_so"]
-            if std == "ks":
-                z_end = max(y_so, z_back)
-            elif sp["rating"] in ("CL150", "CL300"):
-                z_end = y_so if is_rf else max(y_so - sp["rf_h"], z_back)
-            else:
-                z_end = z_rf + y_so
+            z_end, _ = raw_so_z_end(sp)
             hub_x = sp.get("hub_x") or (sp["od"] * 0.55)
             bore = sp["bore_so"]
-            return {
+            vals = {
                 "od": sp["od"], "z_rf": z_rf, "z_back": z_back,
                 "rf_od": sp["rf_od"] if is_rf else sp["od"],
-                "hub_x": hub_x, "z_end": max(z_end, z_back + 0.5),
                 "bore": bore, "pcd": sp["pcd"], "hd": sp["bolt_hole_d"],
                 "n_bolts": int(sp["bolt_qty"]),
             }
+            if so_has_hub:
+                vals["hub_x"] = hub_x
+                vals["z_end"] = max(z_end, z_back + 0.5)
+            return vals
         elif ftype == "wn":
             y_wn = sp["y_wn"]
             hub_x = sp["hub_x"]
@@ -331,10 +346,11 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
         {"command": "parameters.add", "params": {"name": "n_bolts", "expression": str(d0["n_bolts"]), "unit": ""}},
     ]
     if ftype in ("so", "wn"):
+        cmds.append({"command": "parameters.add", "params": {"name": "bore", "expression": fmt_mm(d0["bore"])}})
+    if (ftype == "so" and so_has_hub) or ftype == "wn":
         cmds.extend([
             {"command": "parameters.add", "params": {"name": "hub_x", "expression": fmt_mm(d0["hub_x"])}},
             {"command": "parameters.add", "params": {"name": "z_end", "expression": fmt_mm(d0["z_end"])}},
-            {"command": "parameters.add", "params": {"name": "bore", "expression": fmt_mm(d0["bore"])}},
         ])
     if ftype == "wn":
         cmds.extend([
@@ -343,17 +359,28 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
         ])
 
     if ftype == "so":
-        pts = [
-            ["bore / 2", "0 mm"],
-            ["rf_od / 2", "0 mm"] if is_rf else None,
-            ["rf_od / 2", "z_rf"] if is_rf else ["od / 2", "0 mm"],
-            ["od / 2", "z_rf"] if is_rf else None,
-            ["od / 2", "z_back"],
-            ["hub_x / 2", "z_back"],
-            ["hub_x / 2", "z_end"],
-            ["bore / 2", "z_end"],
-            ["bore / 2", "0 mm"],
-        ]
+        if so_has_hub:
+            pts = [
+                ["bore / 2", "0 mm"],
+                ["rf_od / 2", "0 mm"] if is_rf else None,
+                ["rf_od / 2", "z_rf"] if is_rf else ["od / 2", "0 mm"],
+                ["od / 2", "z_rf"] if is_rf else None,
+                ["od / 2", "z_back"],
+                ["hub_x / 2", "z_back"],
+                ["hub_x / 2", "z_end"],
+                ["bore / 2", "z_end"],
+                ["bore / 2", "0 mm"],
+            ]
+        else:
+            pts = [
+                ["bore / 2", "0 mm"],
+                ["rf_od / 2", "0 mm"] if is_rf else None,
+                ["rf_od / 2", "z_rf"] if is_rf else ["od / 2", "0 mm"],
+                ["od / 2", "z_rf"] if is_rf else None,
+                ["od / 2", "z_back"],
+                ["bore / 2", "z_back"],
+                ["bore / 2", "0 mm"],
+            ]
     elif ftype == "wn":
         pts = [
             ["bore / 2", "0 mm"],
@@ -397,7 +424,9 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
 
     param_names = ["od", "z_rf", "z_back", "rf_od", "pcd", "hd", "n_bolts"]
     if ftype in ("so", "wn"):
-        param_names.extend(["hub_x", "z_end", "bore"])
+        param_names.append("bore")
+    if (ftype == "so" and so_has_hub) or ftype == "wn":
+        param_names.extend(["hub_x", "z_end"])
     if ftype == "wn":
         param_names.extend(["neck_ah", "z_taper"])
     cmds.append({"command": "config.configure", "params": {"params": param_names}})
@@ -417,9 +446,10 @@ def make_flange_script(group_specs: list, std: str, rating: str, ftype: str, fac
             "param:n_bolts": str(v["n_bolts"]),
         }
         if ftype in ("so", "wn"):
+            row_vals["param:bore"] = fmt_mm(v["bore"])
+        if (ftype == "so" and so_has_hub) or ftype == "wn":
             row_vals["param:hub_x"] = fmt_mm(v["hub_x"])
             row_vals["param:z_end"] = fmt_mm(v["z_end"])
-            row_vals["param:bore"] = fmt_mm(v["bore"])
         if ftype == "wn":
             row_vals["param:neck_ah"] = fmt_mm(v["neck_ah"])
             row_vals["param:z_taper"] = fmt_mm(v["z_taper"])
@@ -439,6 +469,9 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
         elif key not in default_pipe:
             default_pipe[key] = p
 
+    def clamp(val, lo, hi):
+        return max(lo, min(hi, val))
+
     valid_rows = []
     for fl in flanges:
         dn = int(fl["dn"])
@@ -449,22 +482,65 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
         ftf = vs[f"l_{vtype}"]
         pipe_od = ps["od"]
         pipe_id = max(0.5, ps["od"] - 2.0 * ps["wt"])
+        flange_od = fl["od"]
+        body_r = max(18.0, pipe_od * 0.65)
         rname = f"{fl['std'].upper()}_{fl['rating']}_DN{dn}"
         if vtype == "butterfly":
             wafer_od = min(fl["pcd"] - fl["bolt_hole_d"] - 2.0, max(fl["rf_od"], pipe_od + 24.0))
             wafer_od = max(wafer_od, pipe_id + 8.0)
-            valid_rows.append((rname, {"ftf": ftf, "od": wafer_od, "bore": pipe_id}))
+            neck_r = clamp(pipe_od * 0.22, 8.0, max(10.0, ftf * 0.30))
+            neck_x0 = wafer_od * 0.42
+            neck_h = clamp(flange_od * 0.35, 24.0, 95.0)
+            lever_len = clamp(flange_od * 0.95, 90.0, 360.0)
+            lever_hw = clamp(neck_r * 0.72, 6.0, 18.0)
+            lever_t = clamp(neck_r * 0.65, 6.0, 16.0)
+            valid_rows.append((rname, {
+                "ftf": ftf, "od": wafer_od, "bore": pipe_id,
+                "neck_r": neck_r, "neck_x0": neck_x0, "neck_h": neck_h,
+                "lever_len": lever_len, "lever_hw": lever_hw, "lever_t": lever_t,
+            }))
         else:
             tf = max(8.0, min(fl["tf"], ftf * 0.25))
             body_len = max(10.0, ftf - 2.0 * tf)
             neck_od = min(max(fl["rf_od"], pipe_od + 12.0), pipe_od * 1.18)
             bulge_od = max(neck_od + 4.0, min(fl["pcd"] - fl["bolt_hole_d"] - 4.0, pipe_od * 1.48))
             collar_l = max(12.0, min(120.0, body_len * 0.45))
-            valid_rows.append((rname, {
-                "ftf": ftf, "od": fl["od"], "tf": tf, "bore": pipe_id,
+            row = {
+                "ftf": ftf, "od": flange_od, "tf": tf, "bore": pipe_id,
                 "neck_od": neck_od, "bulge_od": bulge_od, "collar_l": collar_l,
                 "pcd": fl["pcd"], "hd": fl["bolt_hole_d"], "n_bolts": int(fl["bolt_qty"]),
-            }))
+            }
+            if vtype in ("gate", "globe"):
+                bonnet_r = clamp(pipe_od * 0.42, 14.0, max(16.0, ftf * 0.24))
+                bonnet_x0 = body_r * 0.55
+                bonnet_h = clamp(flange_od * 0.45, 28.0, 140.0)
+                stem_r = clamp(pipe_od * 0.13, 5.0, 22.0)
+                stem_h = clamp(flange_od * 0.36, 24.0, 130.0)
+                wheel_r = clamp(flange_od * 0.56, 42.0, 220.0)
+                wheel_t = clamp(wheel_r * 0.16, 7.0, 24.0)
+                spoke_w = max(5.0, wheel_t * 0.65)
+                row.update({
+                    "bonnet_r": bonnet_r, "bonnet_x0": bonnet_x0, "bonnet_h": bonnet_h,
+                    "stem_r": stem_r, "stem_h": stem_h, "wheel_r": wheel_r,
+                    "wheel_t": wheel_t, "spoke_w": spoke_w,
+                })
+            elif vtype == "ball":
+                neck_r = clamp(pipe_od * 0.22, 8.0, max(10.0, ftf * 0.22))
+                neck_x0 = body_r * 0.62
+                neck_h = clamp(flange_od * 0.35, 24.0, 95.0)
+                lever_len = clamp(flange_od * 0.95, 90.0, 360.0)
+                lever_hw = clamp(neck_r * 0.72, 6.0, 18.0)
+                lever_t = clamp(neck_r * 0.65, 6.0, 16.0)
+                row.update({
+                    "neck_r": neck_r, "neck_x0": neck_x0, "neck_h": neck_h,
+                    "lever_len": lever_len, "lever_hw": lever_hw, "lever_t": lever_t,
+                })
+            else:  # check
+                cap_r = clamp(pipe_od * 0.52, 18.0, max(20.0, ftf * 0.28))
+                cap_x0 = body_r * 0.65
+                cap_h = clamp(flange_od * 0.22, 16.0, 55.0)
+                row.update({"cap_r": cap_r, "cap_x0": cap_x0, "cap_h": cap_h})
+            valid_rows.append((rname, row))
 
     d0_name, d0 = next((r for r in valid_rows if r[0] == "KS_10K_DN50"), valid_rows[0])
     bname = f"Valve_{vtype}"
@@ -474,6 +550,12 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
             {"command": "parameters.add", "params": {"name": "ftf", "expression": fmt_mm(d0["ftf"])}},
             {"command": "parameters.add", "params": {"name": "od", "expression": fmt_mm(d0["od"])}},
             {"command": "parameters.add", "params": {"name": "bore", "expression": fmt_mm(d0["bore"])}},
+            {"command": "parameters.add", "params": {"name": "neck_r", "expression": fmt_mm(d0["neck_r"])}},
+            {"command": "parameters.add", "params": {"name": "neck_x0", "expression": fmt_mm(d0["neck_x0"])}},
+            {"command": "parameters.add", "params": {"name": "neck_h", "expression": fmt_mm(d0["neck_h"])}},
+            {"command": "parameters.add", "params": {"name": "lever_len", "expression": fmt_mm(d0["lever_len"])}},
+            {"command": "parameters.add", "params": {"name": "lever_hw", "expression": fmt_mm(d0["lever_hw"])}},
+            {"command": "parameters.add", "params": {"name": "lever_t", "expression": fmt_mm(d0["lever_t"])}},
             {"command": "sketch.create", "params": {"plane": "YZ", "name": "WaferSk"}},
             {"command": "sketch.line", "params": {"points": [
                 ["bore / 2", "-ftf / 2"], ["od / 2", "-ftf / 2"],
@@ -481,9 +563,26 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
             ]}},
             {"command": "sketch.finish", "params": {}},
             {"command": "solid.revolve", "params": {"axis": "Z", "operation": "new", "body_name": bname, "name": "WaferBody"}},
+            # 스템 넥 (+X 방향)
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "neck_x0", "name": "NeckSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "neck_r"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "neck_h", "operation": "join", "targets": [bname], "name": "StemNeck"}},
+            # 레버 핸들 (+Z 배관 진행 방향)
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "neck_x0 + neck_h - 1 mm", "name": "LeverSk"}},
+            {"command": "sketch.line", "params": {"points": [
+                ["-lever_hw", "-neck_r"],
+                ["lever_hw", "-neck_r"],
+                ["lever_hw * 0.85", "lever_len"],
+                ["-lever_hw * 0.85", "lever_len"],
+                ["-lever_hw", "-neck_r"],
+            ]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "lever_t", "operation": "join", "targets": [bname], "name": "LeverHandle"}},
         ]
         append_steel_finish(cmds, bname, FINISH_PIPE)
-        cmds.append({"command": "config.configure", "params": {"params": ["ftf", "od", "bore"]}})
+        pnames = ["ftf", "od", "bore", "neck_r", "neck_x0", "neck_h", "lever_len", "lever_hw", "lever_t"]
+        cmds.append({"command": "config.configure", "params": {"params": pnames}})
         rows = []
         seen = set()
         for rname, v in valid_rows:
@@ -492,7 +591,7 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
             seen.add(rname)
             rows.append(rname)
             cmds.append({"command": "config.row", "params": {"name": rname, "values": {
-                "param:ftf": fmt_mm(v["ftf"]), "param:od": fmt_mm(v["od"]), "param:bore": fmt_mm(v["bore"]),
+                f"param:{k}": fmt_mm(v[k]) for k in pnames
             }}})
         cmds.append({"command": "config.activate", "params": {"row": d0_name}})
         return {"commands": cmds}, rows
@@ -538,6 +637,18 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
         {"command": "parameters.add", "params": {"name": "pcd", "expression": fmt_mm(d0["pcd"])}},
         {"command": "parameters.add", "params": {"name": "hd", "expression": fmt_mm(d0["hd"])}},
         {"command": "parameters.add", "params": {"name": "n_bolts", "expression": str(d0["n_bolts"]), "unit": ""}},
+    ]
+    extra_mm_params = []
+    if vtype in ("gate", "globe"):
+        extra_mm_params = ["bonnet_r", "bonnet_x0", "bonnet_h", "stem_r", "stem_h", "wheel_r", "wheel_t", "spoke_w"]
+    elif vtype == "ball":
+        extra_mm_params = ["neck_r", "neck_x0", "neck_h", "lever_len", "lever_hw", "lever_t"]
+    else:
+        extra_mm_params = ["cap_r", "cap_x0", "cap_h"]
+    for k in extra_mm_params:
+        cmds.append({"command": "parameters.add", "params": {"name": k, "expression": fmt_mm(d0[k])}})
+
+    cmds.extend([
         {"command": "sketch.create", "params": {"plane": "YZ", "name": "ValveSk"}},
         {"command": "sketch.line", "params": {"points": prof_pts}},
         {"command": "sketch.finish", "params": {}},
@@ -550,11 +661,78 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
         {"command": "sketch.finish", "params": {}},
         {"command": "solid.extrude", "params": {"distance": "ftf + 4 mm", "operation": "cut", "targets": [bname], "name": "SeedHole"}},
         {"command": "solid.pattern.circular", "params": {"features": ["SeedHole"], "axis": "Z", "count": "n_bolts", "angle": "360 deg", "name": "BoltHoles"}},
-    ]
+    ])
+
+    # 밸브 조작부 (+X 방향: place_at_frame의 stem_dir에 자동 정렬)
+    if vtype in ("gate", "globe"):
+        cmds.extend([
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0", "name": "BonnetSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "bonnet_r"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "bonnet_h", "operation": "join", "targets": [bname], "name": "Bonnet"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0 + bonnet_h - 1 mm", "name": "StemSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "stem_r"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "stem_h + 1 mm", "operation": "join", "targets": [bname], "name": "Stem"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0 + bonnet_h + stem_h - wheel_t / 2", "name": "HubSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "stem_r * 1.9"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "wheel_t * 1.15", "operation": "join", "targets": [bname], "name": "WheelHub"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0 + bonnet_h + stem_h - spoke_w / 2", "name": "SpokeASk"}},
+            {"command": "sketch.line", "params": {"points": [
+                ["-spoke_w / 2", "-wheel_r + wheel_t * 0.45"],
+                ["spoke_w / 2", "-wheel_r + wheel_t * 0.45"],
+                ["spoke_w / 2", "wheel_r - wheel_t * 0.45"],
+                ["-spoke_w / 2", "wheel_r - wheel_t * 0.45"],
+                ["-spoke_w / 2", "-wheel_r + wheel_t * 0.45"],
+            ]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "spoke_w", "operation": "join", "targets": [bname], "name": "SpokeA"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0 + bonnet_h + stem_h - spoke_w / 2", "name": "SpokeBSk"}},
+            {"command": "sketch.line", "params": {"points": [
+                ["-wheel_r + wheel_t * 0.45", "-spoke_w / 2"],
+                ["wheel_r - wheel_t * 0.45", "-spoke_w / 2"],
+                ["wheel_r - wheel_t * 0.45", "spoke_w / 2"],
+                ["-wheel_r + wheel_t * 0.45", "spoke_w / 2"],
+                ["-wheel_r + wheel_t * 0.45", "-spoke_w / 2"],
+            ]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "spoke_w", "operation": "join", "targets": [bname], "name": "SpokeB"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "bonnet_x0 + bonnet_h + stem_h - wheel_t / 2", "name": "RimSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "wheel_r"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "wheel_r - wheel_t"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "wheel_t", "operation": "join", "targets": [bname], "name": "WheelRim"}},
+        ])
+    elif vtype == "ball":
+        cmds.extend([
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "neck_x0", "name": "NeckSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "neck_r"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "neck_h", "operation": "join", "targets": [bname], "name": "StemNeck"}},
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "neck_x0 + neck_h - 1 mm", "name": "LeverSk"}},
+            {"command": "sketch.line", "params": {"points": [
+                ["-lever_hw", "-neck_r"],
+                ["lever_hw", "-neck_r"],
+                ["lever_hw * 0.85", "lever_len"],
+                ["-lever_hw * 0.85", "lever_len"],
+                ["-lever_hw", "-neck_r"],
+            ]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "lever_t", "operation": "join", "targets": [bname], "name": "LeverHandle"}},
+        ])
+    else:  # check
+        cmds.extend([
+            {"command": "sketch.create", "params": {"plane": "YZ", "offset": "cap_x0", "name": "CapSk"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": "cap_r"}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": "cap_h", "operation": "join", "targets": [bname], "name": "CheckCover"}},
+        ])
+
     append_steel_finish(cmds, bname, FINISH_PIPE)
-    cmds.append({"command": "config.configure", "params": {"params": [
-        "ftf", "od", "tf", "bore", "neck_od", "bulge_od", "collar_l", "pcd", "hd", "n_bolts"
-    ]}})
+    base_params = ["ftf", "od", "tf", "bore", "neck_od", "bulge_od", "collar_l", "pcd", "hd", "n_bolts"]
+    all_params = base_params + extra_mm_params
+    cmds.append({"command": "config.configure", "params": {"params": all_params}})
     rows = []
     seen = set()
     for rname, v in valid_rows:
@@ -562,12 +740,15 @@ def make_valve_script(vtype: str, valves: list, flanges: list, pipes: list):
             continue
         seen.add(rname)
         rows.append(rname)
-        cmds.append({"command": "config.row", "params": {"name": rname, "values": {
+        rv = {
             "param:ftf": fmt_mm(v["ftf"]), "param:od": fmt_mm(v["od"]), "param:tf": fmt_mm(v["tf"]),
             "param:bore": fmt_mm(v["bore"]), "param:neck_od": fmt_mm(v["neck_od"]),
             "param:bulge_od": fmt_mm(v["bulge_od"]), "param:collar_l": fmt_mm(v["collar_l"]),
             "param:pcd": fmt_mm(v["pcd"]), "param:hd": fmt_mm(v["hd"]), "param:n_bolts": str(v["n_bolts"]),
-        }}})
+        }
+        for k in extra_mm_params:
+            rv[f"param:{k}"] = fmt_mm(v[k])
+        cmds.append({"command": "config.row", "params": {"name": rname, "values": rv}})
     cmds.append({"command": "config.activate", "params": {"row": d0_name}})
     return {"commands": cmds}, rows
 
@@ -795,7 +976,7 @@ def main():
 
     total_rows = sum(len(r) for r in index_entries.values())
     print("==============================================================")
-    print(" KS/ASME Piping & Steel Family Table Generator v0.2.0")
+    print(" KS/ASME Piping & Steel Family Table Generator v0.5.0")
     print(f" Files: {len(jobs)} .sc family tables | Configurations: {total_rows} rows")
     if not args.dry_run:
         print(f" CLI  : {cli_path}")
@@ -822,7 +1003,8 @@ def main():
         (out_root / "library_index.json").write_text(
             json.dumps(
                 {
-                    "generator_version": "0.2.0",
+                    "generator_version": "0.5.0",
+                    "valve_operators": True,
                     "files": index_entries,
                     "total_configurations": total_rows,
                 },

@@ -1,0 +1,36 @@
+{
+  "entry": "extend-pipe",
+  "description": "Click ExistingPipe cylindrical wall to tap a 90-degree DN25 reducing branch pipe with curved saddle cut, main-pipe wall hole, and exit flange",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "extend_type": "branch_tap",
+    "branch_dn": "25",
+    "straight_length": 200.0,
+    "bend_angle_deg": 0.0,
+    "cut_existing_pipe": true,
+    "add_end_flange": true,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "branch_tap",
+        "detected_dns": [25],
+        "main_pipe_tapped": true,
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 3
+    }
+  }
+}

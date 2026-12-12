@@ -129,6 +129,14 @@ impl MaterialPreset {
     }
 }
 
+pub struct BomOverride<'a> {
+    pub part_number: &'a str,
+    pub description: &'a str,
+    pub standard: &'a str,
+    pub category: &'a str,
+    pub bolt_spec: Option<&'a str>,
+}
+
 pub struct PipingLibraryContext {
     pub mode: PartSourceMode,
     pub is_preview: bool,
@@ -136,6 +144,7 @@ pub struct PipingLibraryContext {
     pub family_perm_denied: bool,
     family_index_loaded: bool,
     family_index: Option<HashMap<String, HashSet<String>>>,
+    family_valve_operators: bool,
     known_materials: Option<HashSet<String>>,
     failed_keys: HashSet<String>,
     subasm: Option<SubAsmRef>,
@@ -152,6 +161,7 @@ impl PipingLibraryContext {
             family_perm_denied: false,
             family_index_loaded: false,
             family_index: None,
+            family_valve_operators: false,
             known_materials: None,
             failed_keys: HashSet::new(),
             subasm: None,
@@ -231,8 +241,23 @@ impl PipingLibraryContext {
         Ok(())
     }
 
+    /// 사용자가 명시적으로 재질(`SUS304`, `Copper`, `PVC` 등)을 지정한 경우에는
+    /// 공유 `.sc` 외관이 재질을 덮어쓰는 것을 방지하고 `Piping_Library` 내 히스토리 숨김
+    /// 파라메트릭 컴포넌트로 생성해 PBR 외관과 BOM 물리 밀도를 100% 반영합니다.
     pub fn can_use_family(&self) -> bool {
-        self.mode == PartSourceMode::LibraryFirst && !self.is_preview && !self.family_perm_denied
+        self.mode == PartSourceMode::LibraryFirst
+            && !self.is_preview
+            && !self.family_perm_denied
+            && self.material.is_none()
+    }
+
+    /// `piping-lib/library_index.json`이 v0.5.0 이상(밸브 조작부 핸드휠/레버 포함 `.sc`)인지 반환합니다.
+    pub fn library_has_valve_operators(&mut self) -> bool {
+        if !self.can_use_family() {
+            return false;
+        }
+        self.ensure_family_index();
+        self.family_valve_operators
     }
 
     /// `piping-lib/library_index.json`을 `files.read_file`로 사전 확인해(파일 부재 시 트랜잭션 오염 없음)
@@ -245,6 +270,10 @@ impl PipingLibraryContext {
         match crate::craft::plugin::files::read_file("piping-lib", "library_index.json") {
             Ok(bytes) => {
                 if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    self.family_valve_operators = val
+                        .get("valve_operators")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
                     if let Some(files_obj) = val.get("files").and_then(|v| v.as_object()) {
                         for (rel, rows_v) in files_obj {
@@ -339,6 +368,17 @@ impl PipingLibraryContext {
         params: Option<&Value>,
         inst_name: &str,
     ) -> Result<Option<PlacedItem>, PluginError> {
+        self.insert_or_copy_sc_with_bom(rel_path, config, params, inst_name, None)
+    }
+
+    pub fn insert_or_copy_sc_with_bom(
+        &mut self,
+        rel_path: &str,
+        config: Option<&str>,
+        params: Option<&Value>,
+        inst_name: &str,
+        bom: Option<&BomOverride<'_>>,
+    ) -> Result<Option<PlacedItem>, PluginError> {
         if !self.can_use_family() {
             return Ok(None);
         }
@@ -422,7 +462,11 @@ impl PipingLibraryContext {
                     self.failed_keys.insert(cache_key);
                     return Ok(None);
                 }
-                apply_piping_bom_metadata(comp_id, inst_name, Some(rel_path), config, self.material_name());
+                if let Some(b) = bom {
+                    apply_canonical_bom_metadata(comp_id, b, self.material_name());
+                } else {
+                    apply_piping_bom_metadata(comp_id, inst_name, Some(rel_path), config, self.material_name());
+                }
                 let item = PlacedItem {
                     comp_id,
                     path: vec![subasm.occ_id, occ_id],
@@ -450,20 +494,32 @@ impl PipingLibraryContext {
         }
     }
 
-    pub fn align_to_plane(
+    /// 라이브러리 `.sc` 인스턴스(`item`)를 월드 좌표계 절대 변환 행렬(`occurrence.move` `to_matrix`)로
+    /// 정확한 `(origin, z_dir, roll_deg)` 프레임에 배치합니다.
+    /// (`occurrence.align`은 평면 내 X/Y 원점 이동을 수행하지 않고 복사 인스턴스를 이중 회전시키는 문제가 있어
+    /// 절대 월드 3×4 변환 행렬로 완벽히 대체합니다.)
+    pub fn place_at_frame(
         &self,
         item: &PlacedItem,
-        from_plane: &str,
-        to_plane: &str,
-        flip: bool,
+        origin: [f64; 3],
+        z_dir: [f64; 3],
+        roll_deg: f64,
     ) -> Result<(), PluginError> {
+        let occ_id = *item.path.last().ok_or_else(|| {
+            PluginError::Trap("PlacedItem.path is empty for occurrence.move".into())
+        })?;
+        let (u, v, n) = crate::path::orthonormal_frame(z_dir, roll_deg);
+        let to_matrix = [
+            u[0], v[0], n[0], origin[0],
+            u[1], v[1], n[1], origin[1],
+            u[2], v[2], n[2], origin[2],
+        ];
         run_cmd(
-            "occurrence.align",
+            "occurrence.move",
             json!({
+                "occurrence": occ_id,
                 "path": item.path,
-                "from_plane": from_plane,
-                "to_plane": to_plane,
-                "flip": flip,
+                "to_matrix": to_matrix,
                 "move_grounded": true,
             }),
         )?;
@@ -674,6 +730,37 @@ pub fn piping_bom_metadata(
     };
     let desc = format!("{clean_base} ({std_name})");
     (pn, desc, std_name, cat_name)
+}
+
+fn apply_canonical_bom_metadata(
+    comp_id: u64,
+    bom: &BomOverride<'_>,
+    material_name: Option<&str>,
+) {
+    if comp_id == 0 {
+        return;
+    }
+    let mut props = json!({
+        "standard": bom.standard,
+        "category": bom.category
+    });
+    if let Some(map) = props.as_object_mut() {
+        if let Some(mat) = material_name {
+            map.insert("material".into(), json!(mat));
+        }
+        if let Some(bs) = bom.bolt_spec {
+            map.insert("bolt_spec".into(), json!(bs));
+        }
+    }
+    let _ = run_cmd(
+        "component.metadata.set",
+        json!({
+            "component": comp_id,
+            "part_number": bom.part_number,
+            "description": bom.description,
+            "properties": props
+        }),
+    );
 }
 
 fn apply_piping_bom_metadata(

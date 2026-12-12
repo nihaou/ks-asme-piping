@@ -214,26 +214,85 @@ pub fn orthonormal_frame(axis: [f64; 3], angle_deg: f64) -> ([f64; 3], [f64; 3],
     (u, v, n)
 }
 
-/// `origin`과 정규직교 축 `x_dir`, `y_dir`로 정확한 방향의 구성 평면(`name`)을 생성합니다.
-pub fn create_frame_plane(
+/// `origin`과 정규직교 축 `x_dir`, `y_dir`로 구성 평면을 만들지 않고 직접 인라인 평면 스케치를 생성합니다.
+/// (뷰포트에 불필요한 주황색 기준 평면이 남지 않도록 합니다.)
+pub fn create_sketch_on_frame(
     origin: [f64; 3],
     x_dir: [f64; 3],
     y_dir: [f64; 3],
     name: &str,
 ) -> Result<(), PluginError> {
     run_cmd(
-        "construct.plane.offset",
+        "sketch.create",
         json!({
-            "base": {
+            "plane": {
                 "origin": [origin[0], origin[1], origin[2]],
                 "x_dir": [x_dir[0], x_dir[1], x_dir[2]],
                 "y_dir": [y_dir[0], y_dir[1], y_dir[2]]
             },
-            "offset": 0.0,
             "name": name
         }),
     )?;
     Ok(())
+}
+
+/// `origin`과 법선 벡터 `normal`(+Z 돌출 방향)으로 인라인 평면 스케치를 직접 생성합니다.
+pub fn create_sketch_on_normal(
+    origin: [f64; 3],
+    normal: [f64; 3],
+    name: &str,
+) -> Result<(), PluginError> {
+    let (u, v, _) = orthonormal_frame(normal, 0.0);
+    create_sketch_on_frame(origin, u, v, name)
+}
+
+/// 임시 생성된 기준 평면이나 프로브 스케치를 뷰포트에서 즉시 숨깁니다.
+pub fn hide_browser_items(items: &[&str]) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = run_cmd(
+        "browser.visibility",
+        json!({
+            "visible": false,
+            "items": items
+        }),
+    );
+}
+
+/// `PathAnchor`의 정확한 월드 `(origin, unit_normal)`을 반환합니다.
+/// - `OriginNormal`은 기준 평면을 전혀 만들지 않고 즉시 반환합니다.
+/// - `SketchCurve`/`BodyEdge`는 `construct.plane.along_path` + `sketch.inspect`로 월드 좌표를 추출한 뒤
+///   임시 기준 평면·프로브 스케치를 `browser.visibility`로 즉시 숨깁니다.
+pub fn resolve_anchor_frame(
+    anchor: &PathAnchor,
+    tag: &str,
+) -> Result<([f64; 3], [f64; 3]), PluginError> {
+    if let PathAnchor::OriginNormal { origin, normal } = anchor {
+        return Ok((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
+    }
+    let temp_pl = format!("{tag} _RefPl");
+    create_anchor_plane(anchor, &temp_pl)?;
+    let probe_sk = format!("{tag} _RefSk");
+    run_cmd("sketch.create", json!({ "plane": temp_pl, "name": probe_sk }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    let info = run_cmd("sketch.inspect", json!({ "sketch": probe_sk }))?;
+    hide_browser_items(&[&temp_pl, &probe_sk]);
+    let wp = info.get("world_plane").or_else(|| info.get("plane"));
+    if let Some(p) = wp {
+        let origin = p.get("origin").and_then(parse_vec3);
+        let x = p.get("x_dir").and_then(parse_vec3);
+        let y = p.get("y_dir").and_then(parse_vec3);
+        if let (Some(o), Some(xd), Some(yd)) = (origin, x, y) {
+            if let Some(n) = norm3(cross3(xd, yd)) {
+                return Ok((o, n));
+            }
+        }
+    }
+    Err(PluginError::Trap(tr_path!(
+        format!("경로 기준 프레임({tag})의 월드 좌표를 해석하지 못했습니다."),
+        format!("Failed to resolve world frame for path anchor ({tag}).")
+    )))
 }
 
 fn is_circular_edge_geom(start: [f64; 3], mid: [f64; 3], end: [f64; 3], length: f64) -> bool {
@@ -1422,8 +1481,8 @@ impl ResolvedPath {
     }
 }
 
-/// `PathAnchor` 위치에 직교 기준 평면(`name`)을 생성합니다.
-pub fn create_anchor_plane(anchor: &PathAnchor, name: &str) -> Result<(), PluginError> {
+/// `PathAnchor` 위치에 직교 기준 평면(`name`)을 생성합니다 (`resolve_anchor_frame` 내부용).
+fn create_anchor_plane(anchor: &PathAnchor, name: &str) -> Result<(), PluginError> {
     match anchor {
         PathAnchor::SketchCurve { sketch, curve, t } => {
             run_cmd(
@@ -1464,37 +1523,6 @@ pub fn create_anchor_plane(anchor: &PathAnchor, name: &str) -> Result<(), Plugin
         }
     }
     Ok(())
-}
-
-/// `PathAnchor`의 실제 3D 원점 및 법선 벡터를 구합니다 (`OriginNormal`은 직접 반환,
-/// `SketchCurve`/`BodyEdge`는 `construct.plane.along_path` 이후 생성된 평면이나 `sketch.inspect`로 해석).
-pub fn resolve_anchor_origin_normal(
-    anchor: &PathAnchor,
-    anchor_plane_name: &str,
-) -> Option<([f64; 3], [f64; 3])> {
-    if let PathAnchor::OriginNormal { origin, normal } = anchor {
-        return Some((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
-    }
-    // 임시 스케치 생성 없이? construct.plane.along_path 결과 평면에 빈 스케치를 잠시 열었다 닫는 대신,
-    // BodyEdge / SketchCurve는 `sketch.create` 직후 `sketch.inspect`의 `world_plane`에서 정확한 3D 프레임 추출 가능!
-    let probe_sk = format!("{anchor_plane_name} FrameProbe");
-    if run_cmd("sketch.create", json!({ "plane": anchor_plane_name, "name": probe_sk })).is_ok() {
-        let _ = run_cmd("sketch.finish", json!({}));
-        if let Ok(info) = run_cmd("sketch.inspect", json!({ "sketch": probe_sk })) {
-            let wp = info.get("world_plane").or_else(|| info.get("plane"));
-            if let Some(p) = wp {
-                let origin = p.get("origin").and_then(parse_vec3);
-                let x = p.get("x_dir").and_then(parse_vec3);
-                let y = p.get("y_dir").and_then(parse_vec3);
-                if let (Some(o), Some(xd), Some(yd)) = (origin, x, y) {
-                    if let Some(n) = norm3(cross3(xd, yd)) {
-                        return Some((o, n));
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

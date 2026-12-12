@@ -1,0 +1,37 @@
+{
+  "entry": "attach-flange",
+  "description": "Click ExistingPipe cylindrical wall mid-span with ASME CL150 WN-RF mating pair to verify Weld-Neck butt-weld spool cut",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "standard": "asme",
+    "rating_asme": "CL150",
+    "flange_type_asme": "wn",
+    "facing": "rf",
+    "auto_detect_dn": true,
+    "dn": "80",
+    "gasket_gap": 3.0,
+    "include_gasket": true,
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "attach-flange",
+        "mode": "pipe_cylinder",
+        "detected_dns": [50],
+        "pair_mating": true,
+        "pipe_cut": true,
+        "include_gasket": true,
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 5
+    }
+  }
+}

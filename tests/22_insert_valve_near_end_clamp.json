@@ -1,0 +1,33 @@
+{
+  "entry": "insert-valve",
+  "description": "Click near the start end (x=20mm) of ExistingPipe to verify automatic safety clamping keeps valve cut clear of pipe ends",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [20.0, 30.25, 0.0]}
+    ],
+    "valve_type": "gate",
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "valve_position": "auto",
+    "cut_existing_pipe": true,
+    "include_mating_flanges": true,
+    "gasket_gap": 2.0,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "pipe_cylinder",
+        "dn": 50,
+        "valves_inserted": 1,
+        "pipe_cut": true
+      }
+    },
+    "model": {
+      "body_count": 5
+    }
+  }
+}

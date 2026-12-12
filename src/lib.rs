@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.4.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.0 (craft:plugin@0.2.0)
 
 mod library;
 mod panel;
@@ -6,9 +6,9 @@ mod path;
 mod routing;
 mod specs;
 
-use library::{is_preview_mode, MaterialPreset, PartSourceMode, PipingLibraryContext};
+use library::{is_preview_mode, BomOverride, MaterialPreset, PartSourceMode, PipingLibraryContext};
 use path::{
-    add3, create_anchor_plane, dist3, resolve_anchor_origin_normal, resolve_path_selection,
+    add3, create_sketch_on_normal, dist3, dot3, resolve_anchor_frame, resolve_path_selection,
     resolve_pipe_targets, scale3, sub3, PathAnchor, PipePickTarget, ResolvedPath,
 };
 use serde::Deserialize;
@@ -101,7 +101,7 @@ pub(crate) struct UnifiedParams {
     #[serde(default)]
     branch_selection: Option<Vec<Value>>,
     #[serde(default)]
-    branch_dn: Option<String>,
+    pub(crate) branch_dn: Option<String>,
     #[serde(default)]
     branch_end_flange: Option<bool>,
     #[serde(default)]
@@ -130,6 +130,8 @@ pub(crate) struct UnifiedParams {
     flip_direction: Option<bool>,
     #[serde(default)]
     pair_mating_flange: Option<bool>,
+    #[serde(default)]
+    auto_pair_mid_pipe: Option<bool>,
     #[serde(default)]
     valve_type: Option<String>,
     #[serde(default)]
@@ -948,29 +950,39 @@ pub(crate) fn attach_flange_on_path_end(
     };
     let plate_h = (z_back - z_rf).max(1.0);
 
-    let base_plane = format!("{prefix} BasePlane");
-    create_anchor_plane(anchor, &base_plane)?;
-
-    let end_plane = if axial_offset.abs() > 0.05 {
-        let ep = format!("{prefix} Plane");
-        run_cmd(
-            "construct.plane.offset",
-            json!({
-                "base": base_plane,
-                "offset": axial_offset,
-                "name": ep
-            }),
-        )?;
-        ep
-    } else {
-        base_plane
-    };
+    // 앵커의 정확한 월드 (origin, normal) 산출 (OriginNormal은 기준 평면 미생성, 스케치/모서리 임시 평면은 즉시 숨김)
+    let (a_orig, a_norm) = resolve_anchor_frame(anchor, prefix)?;
+    let flange_origin = add3(a_orig, scale3(a_norm, axial_offset));
+    // flange_dir: 가스켓 면(z=0)에서 플랜지 판/허브(+z)로 향하는 단위 벡터
+    let flange_dir = scale3(a_norm, if inward_sign >= 0.0 { 1.0 } else { -1.0 });
 
     if target_body.is_none() {
+        let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
+        let std_code = if std == Standard::Ks { "KS B 1503" } else { "ASME B16.5" };
+        let pn = format!(
+            "FLG-{std_str}-{}-DN{dn}-{}-{}",
+            spec.rating,
+            ftype.to_uppercase(),
+            facing.to_uppercase()
+        );
+        let desc = format!(
+            "Flange {std_str} {} DN{dn} {}-{} ({std_code})",
+            spec.rating,
+            ftype.to_uppercase(),
+            facing.to_uppercase()
+        );
+        let bolt_spec = spec.bolt_spec_label();
+        let bom = BomOverride {
+            part_number: &pn,
+            description: &desc,
+            standard: std_code,
+            category: tr!("플랜지", "Flange"),
+            bolt_spec: Some(&bolt_spec),
+        };
         let rel = flange_sc_rel_path(std, spec.rating, ftype, facing);
         let cfg = format!("DN{dn}");
-        if let Some(item) = lib_ctx.insert_or_copy_sc(&rel, Some(&cfg), None, prefix)? {
-            lib_ctx.align_to_plane(&item, "XY", &end_plane, inward_sign < 0.0)?;
+        if let Some(item) = lib_ctx.insert_or_copy_sc_with_bom(&rel, Some(&cfg), None, prefix, Some(&bom))? {
+            lib_ctx.place_at_frame(&item, flange_origin, flange_dir, 0.0)?;
             return Ok(item.name);
         }
     }
@@ -1004,26 +1016,10 @@ pub(crate) fn attach_flange_on_path_end(
         None
     };
 
-    // 1) 플랜지 판 본체 돌출 (독립 바디 또는 대상 파이프 결합)
-    let plate_plane = if is_rf && rf_h > 0.05 {
-        let pp = format!("{prefix} PlatePlane");
-        run_cmd(
-            "construct.plane.offset",
-            json!({
-                "base": end_plane,
-                "offset": inward_sign * rf_h,
-                "name": pp
-            }),
-        )?;
-        pp
-    } else {
-        end_plane.clone()
-    };
+    let pt_at = |z: f64| add3(flange_origin, scale3(flange_dir, z));
 
-    run_cmd(
-        "sketch.create",
-        json!({ "plane": plate_plane, "name": format!("{prefix} PlateSketch") }),
-    )?;
+    // 1) 플랜지 판 본체 돌출 (인라인 평면 스케치 — 기준 평면 미생성, 항상 양수 distance로 돌출)
+    create_sketch_on_normal(pt_at(z_rf), flange_dir, &format!("{prefix} PlateSketch"))?;
     run_cmd(
         "sketch.circle.center",
         json!({ "center": [0.0, 0.0], "radius": spec.od / 2.0 }),
@@ -1034,7 +1030,7 @@ pub(crate) fn attach_flange_on_path_end(
         run_cmd(
             "solid.extrude",
             json!({
-                "distance": inward_sign * plate_h,
+                "distance": plate_h,
                 "operation": "join",
                 "targets": [tb],
                 "name": format!("{prefix} Plate")
@@ -1045,7 +1041,7 @@ pub(crate) fn attach_flange_on_path_end(
         let out = run_cmd(
             "solid.extrude",
             json!({
-                "distance": inward_sign * plate_h,
+                "distance": plate_h,
                 "operation": "new",
                 "body_name": prefix,
                 "name": format!("{prefix} Plate")
@@ -1061,10 +1057,7 @@ pub(crate) fn attach_flange_on_path_end(
 
     // 2) RF 돌출면 (선택 시)
     if is_rf && rf_h > 0.05 {
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": end_plane, "name": format!("{prefix} RFSketch") }),
-        )?;
+        create_sketch_on_normal(pt_at(0.0), flange_dir, &format!("{prefix} RFSketch"))?;
         run_cmd(
             "sketch.circle.center",
             json!({ "center": [0.0, 0.0], "radius": spec.rf_od / 2.0 }),
@@ -1073,7 +1066,7 @@ pub(crate) fn attach_flange_on_path_end(
         run_cmd(
             "solid.extrude",
             json!({
-                "distance": inward_sign * (rf_h + 0.2),
+                "distance": rf_h + 0.2,
                 "operation": "join",
                 "targets": [actual_body],
                 "name": format!("{prefix} RF")
@@ -1081,7 +1074,7 @@ pub(crate) fn attach_flange_on_path_end(
         )?;
     }
 
-    // 3) SO 허브 / WN 웰드넥 추가 (항상 양수 distance로 돌출하여 taper 방향 일관성 보장)
+    // 3) SO 허브 / WN 웰드넥 추가 (flange_dir 기준 항상 양수 distance)
     let mut z_end = z_back;
     match ftype {
         "so" => {
@@ -1098,19 +1091,7 @@ pub(crate) fn attach_flange_on_path_end(
                 };
                 if let Some(hub_x) = spec.hub_x {
                     if z_end > z_back + 0.2 {
-                        let hub_plane = format!("{prefix} HubPlane");
-                        run_cmd(
-                            "construct.plane.offset",
-                            json!({
-                                "base": end_plane,
-                                "offset": inward_sign * (z_back - 0.3),
-                                "name": hub_plane
-                            }),
-                        )?;
-                        run_cmd(
-                            "sketch.create",
-                            json!({ "plane": hub_plane, "name": format!("{prefix} HubSketch") }),
-                        )?;
+                        create_sketch_on_normal(pt_at(z_back - 0.3), flange_dir, &format!("{prefix} HubSketch"))?;
                         run_cmd(
                             "sketch.circle.center",
                             json!({ "center": [0.0, 0.0], "radius": hub_x / 2.0 }),
@@ -1119,7 +1100,7 @@ pub(crate) fn attach_flange_on_path_end(
                         run_cmd(
                             "solid.extrude",
                             json!({
-                                "distance": inward_sign * (z_end - z_back + 0.3),
+                                "distance": z_end - z_back + 0.3,
                                 "operation": "join",
                                 "targets": [actual_body],
                                 "name": format!("{prefix} Hub")
@@ -1140,22 +1121,10 @@ pub(crate) fn attach_flange_on_path_end(
                 let z_taper = (z_back + hub_h).min(z_end - 1.0);
                 if z_taper > z_back + 0.5 {
                     let t_len = z_taper - z_back;
-                    // 항상 양수 distance로 테이퍼 돌출
-                    let (start_off, r_start, r_end) = if inward_sign >= 0.0 {
-                        (z_back - 0.2, hub_x / 2.0, neck_ah / 2.0)
-                    } else {
-                        (-z_taper, neck_ah / 2.0, hub_x / 2.0)
-                    };
+                    let r_start = hub_x / 2.0;
+                    let r_end = neck_ah / 2.0;
                     let taper_deg = ((r_end - r_start) / (t_len + 0.2)).atan().to_degrees();
-                    let tp = format!("{prefix} TaperPlane");
-                    run_cmd(
-                        "construct.plane.offset",
-                        json!({ "base": end_plane, "offset": start_off, "name": tp }),
-                    )?;
-                    run_cmd(
-                        "sketch.create",
-                        json!({ "plane": tp, "name": format!("{prefix} TaperSk") }),
-                    )?;
+                    create_sketch_on_normal(pt_at(z_back - 0.2), flange_dir, &format!("{prefix} TaperSk"))?;
                     run_cmd(
                         "sketch.circle.center",
                         json!({ "center": [0.0, 0.0], "radius": r_start }),
@@ -1173,19 +1142,7 @@ pub(crate) fn attach_flange_on_path_end(
                     )?;
                 }
                 if z_end > z_taper + 0.2 {
-                    let np = format!("{prefix} NeckPlane");
-                    run_cmd(
-                        "construct.plane.offset",
-                        json!({
-                            "base": end_plane,
-                            "offset": inward_sign * (z_taper - 0.2),
-                            "name": np
-                        }),
-                    )?;
-                    run_cmd(
-                        "sketch.create",
-                        json!({ "plane": np, "name": format!("{prefix} NeckSk") }),
-                    )?;
+                    create_sketch_on_normal(pt_at(z_taper - 0.2), flange_dir, &format!("{prefix} NeckSk"))?;
                     run_cmd(
                         "sketch.circle.center",
                         json!({ "center": [0.0, 0.0], "radius": neck_ah / 2.0 }),
@@ -1194,7 +1151,7 @@ pub(crate) fn attach_flange_on_path_end(
                     run_cmd(
                         "solid.extrude",
                         json!({
-                            "distance": inward_sign * (z_end - z_taper + 0.2),
+                            "distance": z_end - z_taper + 0.2,
                             "operation": "join",
                             "targets": [actual_body],
                             "name": format!("{prefix} Neck")
@@ -1206,39 +1163,26 @@ pub(crate) fn attach_flange_on_path_end(
         _ => {}
     }
 
-    // 4) 관통 절삭용 오프셋 평면 (끝면 바깥쪽 2mm 위치에서 안쪽으로 전체 관통)
+    // 4) 관통 절삭 (끝면 바깥쪽 -2mm 위치에서 안쪽으로 전체 관통)
     let total_ax = z_end.max(z_back).max(z_rf);
-    let cut_plane = format!("{prefix} CutPlane");
-    run_cmd(
-        "construct.plane.offset",
-        json!({
-            "base": end_plane,
-            "offset": -inward_sign * 2.0,
-            "name": cut_plane
-        }),
-    )?;
+    let cut_orig = pt_at(-2.0);
 
     // 4-1) SO/WN 내경 관통
     if ftype == "so" || ftype == "wn" {
         let bore_d = if target_body.is_none() {
-            // 독립 바디일 때는 표준 플랜지 내경 그대로 관통
             match ftype {
                 "so" => spec.bore_so.unwrap_or(pipe_id),
                 "wn" => spec.bore_wn.unwrap_or(pipe_id),
                 _ => pipe_id,
             }
         } else {
-            // 파이프와 단일 바디로 결합된 경우 파이프 벽을 자르지 않도록 pipe_id로 관통
             match ftype {
                 "wn" => spec.bore_wn.unwrap_or(pipe_id).min(pipe_id),
                 _ => pipe_id,
             }
         };
         if bore_d > 0.1 {
-            run_cmd(
-                "sketch.create",
-                json!({ "plane": cut_plane, "name": format!("{prefix} BoreSketch") }),
-            )?;
+            create_sketch_on_normal(cut_orig, flange_dir, &format!("{prefix} BoreSketch"))?;
             run_cmd(
                 "sketch.circle.center",
                 json!({ "center": [0.0, 0.0], "radius": bore_d / 2.0 }),
@@ -1247,7 +1191,7 @@ pub(crate) fn attach_flange_on_path_end(
             run_cmd(
                 "solid.extrude",
                 json!({
-                    "distance": inward_sign * (total_ax + 6.0),
+                    "distance": total_ax + 6.0,
                     "operation": "cut",
                     "targets": [actual_body],
                     "name": format!("{prefix} Bore")
@@ -1256,13 +1200,10 @@ pub(crate) fn attach_flange_on_path_end(
         }
     }
 
-    // 4-2) 고정 볼트홀 전체 관통 (단일 스케치에 모든 볼트홀 원을 그려 한 번에 cut)
+    // 4-2) 고정 볼트홀 전체 관통
     let r_pcd = spec.pcd / 2.0;
     let n = spec.bolt_qty as usize;
-    run_cmd(
-        "sketch.create",
-        json!({ "plane": cut_plane, "name": format!("{prefix} HolesSketch") }),
-    )?;
+    create_sketch_on_normal(cut_orig, flange_dir, &format!("{prefix} HolesSketch"))?;
     for i in 0..n {
         let angle = std::f64::consts::PI / (n as f64)
             + (i as f64) * (2.0 * std::f64::consts::PI / (n as f64));
@@ -1277,7 +1218,7 @@ pub(crate) fn attach_flange_on_path_end(
     run_cmd(
         "solid.extrude",
         json!({
-            "distance": inward_sign * (z_back + 6.0),
+            "distance": z_back + 6.0,
             "operation": "cut",
             "targets": [actual_body],
             "name": format!("{prefix} Holes")
@@ -1292,8 +1233,6 @@ pub(crate) fn attach_flange_on_path_end(
 }
 
 /// 두 경로(스케치 직선 또는 3D 모서리)가 만나는 접합점에 KS/ASME 규격 매끄러운 원뿔형 동심 레듀샤를 배치합니다.
-/// - `solid.extrude`의 `taper` 각도 옵션을 사용하여 계단 현상 없이 1회의 테이퍼 돌출로 외경·외벽정리·내경을 처리합니다.
-/// - `forward_sign`이 음수(반전된 3D 모서리)일 때도 항상 양수 `distance: h`로 테이퍼 방향 일관성을 유지합니다.
 #[allow(clippy::too_many_arguments)]
 fn attach_reducer_at_junction(
     anchor: &PathAnchor,
@@ -1311,47 +1250,21 @@ fn attach_reducer_at_junction(
     let s_start = match pos_mode {
         "front" => 0.0,
         "back" => -h,
-        _ => -h / 2.0, // "center"
+        _ => -h / 2.0,
     };
 
-    let (actual_offset, r_out_start, r_out_end, r_in_start, r_in_end) = if forward_sign >= 0.0 {
-        (s_start, od1 / 2.0, od2 / 2.0, id1 / 2.0, id2 / 2.0)
-    } else {
-        (-s_start - h, od2 / 2.0, od1 / 2.0, id2 / 2.0, id1 / 2.0)
-    };
+    let (a_orig, a_norm) = resolve_anchor_frame(anchor, prefix)?;
+    let fwd_dir = scale3(a_norm, if forward_sign >= 0.0 { 1.0 } else { -1.0 });
+    let start_orig = add3(a_orig, scale3(fwd_dir, s_start));
+    let (r_out_start, r_out_end, r_in_start, r_in_end) =
+        (od1 / 2.0, od2 / 2.0, id1 / 2.0, id2 / 2.0);
 
-    let base_plane = format!("{prefix} JuncPlane");
-    create_anchor_plane(anchor, &base_plane)?;
-
-    // 시작 평면 (오프셋이 0에 가까우면 base_plane 그대로 재사용)
-    let start_plane = if actual_offset.abs() > 0.05 {
-        let sp = format!("{prefix} StartPlane");
-        run_cmd(
-            "construct.plane.offset",
-            json!({
-                "base": base_plane,
-                "offset": actual_offset,
-                "name": sp
-            }),
-        )?;
-        sp
-    } else {
-        base_plane.clone()
-    };
-
-    // SolidCraft solid.extrude taper: 양수(+)면 끝단이 커지고, 음수(-)면 끝단이 작아짐
     let outer_taper_deg = ((r_out_end - r_out_start) / h).atan().to_degrees();
     let outer_taper_str = format!("{outer_taper_deg:.4} deg");
 
-    // 1) 매끄러운 외경 테이퍼 원뿔대 결합 (1회 extrude)
-    run_cmd(
-        "sketch.create",
-        json!({ "plane": start_plane, "name": format!("{prefix} OutSk") }),
-    )?;
-    run_cmd(
-        "sketch.circle.center",
-        json!({ "center": [0.0, 0.0], "radius": r_out_start }),
-    )?;
+    // 1) 매끄러운 외경 테이퍼 원뿔대 결합 (인라인 평면 스케치)
+    create_sketch_on_normal(start_orig, fwd_dir, &format!("{prefix} OutSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_out_start }))?;
     run_cmd("sketch.finish", json!({}))?;
     run_cmd(
         "solid.extrude",
@@ -1364,17 +1277,11 @@ fn attach_reducer_at_junction(
         }),
     )?;
 
-    // 2) 레듀샤 구간에 기존 큰 파이프 외벽이 돌출된 부분을 매끄러운 원뿔 슬리브 툴 1개로 정리
+    // 2) 외벽 정리 슬리브 툴
     let max_od = od1.max(od2);
     let trim_tool = format!("{prefix} TrimTool");
-    run_cmd(
-        "sketch.create",
-        json!({ "plane": start_plane, "name": format!("{prefix} TrimOutSk") }),
-    )?;
-    run_cmd(
-        "sketch.circle.center",
-        json!({ "center": [0.0, 0.0], "radius": (max_od / 2.0) + 3.0 }),
-    )?;
+    create_sketch_on_normal(start_orig, fwd_dir, &format!("{prefix} TrimOutSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": (max_od / 2.0) + 3.0 }))?;
     run_cmd("sketch.finish", json!({}))?;
     run_cmd(
         "solid.extrude",
@@ -1386,14 +1293,8 @@ fn attach_reducer_at_junction(
         }),
     )?;
 
-    run_cmd(
-        "sketch.create",
-        json!({ "plane": start_plane, "name": format!("{prefix} TrimInSk") }),
-    )?;
-    run_cmd(
-        "sketch.circle.center",
-        json!({ "center": [0.0, 0.0], "radius": r_out_start }),
-    )?;
+    create_sketch_on_normal(start_orig, fwd_dir, &format!("{prefix} TrimInSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_out_start }))?;
     run_cmd("sketch.finish", json!({}))?;
     run_cmd(
         "solid.extrude",
@@ -1416,19 +1317,13 @@ fn attach_reducer_at_junction(
         }),
     )?;
 
-    // 3) 매끄러운 내경 테이퍼 관통 절삭 (1회 extrude)
+    // 3) 매끄러운 내경 테이퍼 관통 절삭
     if id1 > 0.1 && id2 > 0.1 {
         let inner_taper_deg = ((r_in_end - r_in_start) / h).atan().to_degrees();
         let inner_taper_str = format!("{inner_taper_deg:.4} deg");
 
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": start_plane, "name": format!("{prefix} BoreSk") }),
-        )?;
-        run_cmd(
-            "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": r_in_start }),
-        )?;
+        create_sketch_on_normal(start_orig, fwd_dir, &format!("{prefix} BoreSk"))?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": r_in_start }))?;
         run_cmd("sketch.finish", json!({}))?;
         run_cmd(
             "solid.extrude",
@@ -2481,21 +2376,6 @@ fn make_flange(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<
         _ => None,
     };
 
-    let rel = flange_sc_rel_path(std, spec.rating, ftype, facing);
-    let cfg = format!("DN{dn}");
-    if let Some(item) = lib_ctx.insert_or_copy_sc(&rel, Some(&cfg), None, &label)? {
-        return Ok(json!({
-            "status": "ok",
-            "source": "library",
-            "body": item.name,
-            "od_mm": spec.od,
-            "pcd_mm": spec.pcd,
-            "bolt_qty": spec.bolt_qty,
-            "mass_kg": mass_kg
-        })
-        .to_string());
-    }
-
     let std_code = if std == Standard::Ks { "KS B 1503" } else { "ASME B16.5" };
     let flg_pn = format!(
         "FLG-{std_str}-{}-DN{dn}-{}-{}",
@@ -2510,6 +2390,29 @@ fn make_flange(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<
         facing.to_uppercase()
     );
     let bolt_spec = spec.bolt_spec_label();
+
+    let rel = flange_sc_rel_path(std, spec.rating, ftype, facing);
+    let cfg = format!("DN{dn}");
+    let bom = BomOverride {
+        part_number: &flg_pn,
+        description: &flg_desc,
+        standard: std_code,
+        category: tr!("플랜지", "Flange"),
+        bolt_spec: Some(&bolt_spec),
+    };
+    if let Some(item) = lib_ctx.insert_or_copy_sc_with_bom(&rel, Some(&cfg), None, &label, Some(&bom))? {
+        return Ok(json!({
+            "status": "ok",
+            "source": "library",
+            "body": item.name,
+            "od_mm": spec.od,
+            "pcd_mm": spec.pcd,
+            "bolt_qty": spec.bolt_qty,
+            "mass_kg": mass_kg
+        })
+        .to_string());
+    }
+
     let comp_id = lib_ctx.begin_parametric_component_with_bom(
         &label,
         &flg_pn,
@@ -2969,6 +2872,78 @@ fn route_pipe_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Re
     make_pipe(p, lib_ctx)
 }
 
+/// 기존 파이프 직선 구간(`[seg_start, seg_end]`, 단위축 `axis_dir`) 내부에 절단 범위
+/// `[cut_rel_min, cut_rel_max]`(`raw_center` 기준 상대 좌표)이 안전 여유(양 끝 3mm)를 유지하며
+/// 들어갈 수 있는지 검사하고, 끝단·인접 엘보에 너무 가까운 경우 안전 구간 내 보정 이동량(`delta`)을 반환합니다.
+/// 직선 구간 자체가 절단 폭 + 6mm보다 짧으면 `None`을 반환합니다.
+fn clamp_mid_pipe_cut_delta(
+    seg_start: [f64; 3],
+    seg_end: [f64; 3],
+    axis_dir: [f64; 3],
+    raw_center: [f64; 3],
+    cut_rel_min: f64,
+    cut_rel_max: f64,
+) -> Option<f64> {
+    let seg_len = dist3(seg_start, seg_end);
+    let cut_span = cut_rel_max - cut_rel_min;
+    if seg_len <= cut_span + 6.0 {
+        return None;
+    }
+    let t_raw = dot3(sub3(raw_center, seg_start), axis_dir);
+    let t_min_safe = 3.0 - cut_rel_min;
+    let t_max_safe = seg_len - 3.0 - cut_rel_max;
+    if t_min_safe > t_max_safe {
+        return None;
+    }
+    let t_clamped = t_raw.clamp(t_min_safe, t_max_safe);
+    Some(t_clamped - t_raw)
+}
+
+/// 동일 바디가 앞선 절단으로 분할(`Body` / `Body (1)`)된 경우, `pt`를 포함하는 실제 분할 바디 이름을 찾습니다.
+fn find_split_pipe_body_containing(base_body: &str, pt: [f64; 3]) -> Option<String> {
+    let meas = run_cmd("inspect.measure", json!({})).ok()?;
+    let bodies = meas.get("bodies")?.as_array()?;
+    let mut best: Option<(f64, String)> = None;
+    for b in bodies {
+        let Some(name) = b.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name != base_body && !name.starts_with(&format!("{base_body} (")) {
+            continue;
+        }
+        let Some(bbox) = b.get("bbox") else {
+            continue;
+        };
+        let (Some(mn), Some(mx)) = (
+            bbox.get("min").and_then(|v| v.as_array()),
+            bbox.get("max").and_then(|v| v.as_array()),
+        ) else {
+            continue;
+        };
+        if mn.len() < 3 || mx.len() < 3 {
+            continue;
+        }
+        let mut out_dist2 = 0.0_f64;
+        for i in 0..3 {
+            let lo = mn[i].as_f64().unwrap_or(0.0);
+            let hi = mx[i].as_f64().unwrap_or(0.0);
+            if pt[i] < lo {
+                let d = lo - pt[i];
+                out_dist2 += d * d;
+            } else if pt[i] > hi {
+                let d = pt[i] - hi;
+                out_dist2 += d * d;
+            }
+        }
+        if out_dist2 <= 25.0
+            && best.as_ref().map(|(d, _)| out_dist2 < *d).unwrap_or(true)
+        {
+            best = Some((out_dist2, name.to_string()));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
 fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<String, PluginError> {
     let sel = p
         .path_selection
@@ -3005,16 +2980,33 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         Standard::Asme => ("rating_asme", p.rating_asme.as_deref().unwrap_or("CL150")),
     };
 
-    let pos = p.attach_position.as_deref().unwrap_or("end");
+    let pos = p.attach_position.as_deref().unwrap_or("auto");
     let user_off = p.flange_offset.unwrap_or(0.0);
     let flip = if p.flip_direction.unwrap_or(false) { -1.0 } else { 1.0 };
     let pair = p.pair_mating_flange.unwrap_or(false);
+    let auto_pair_mid = p.auto_pair_mid_pipe.unwrap_or(true);
+    let cut_pipe_enabled = p.cut_existing_pipe.unwrap_or(true);
     let include_gasket = p.include_gasket.unwrap_or(false);
     let gap = p.gasket_gap.unwrap_or(3.0).max(0.0);
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
 
-    // (anchor, inward_sign, tag, detected_diam_mm)
-    let mut targets: Vec<(PathAnchor, f64, String, Option<f64>)> = Vec::new();
+    struct MidPipeCutInfo {
+        body: String,
+        seg_start: [f64; 3],
+        seg_end: [f64; 3],
+        origin: [f64; 3],
+        axis_dir: [f64; 3],
+    }
+
+    struct FlangeAttachTarget {
+        anchor: PathAnchor,
+        dir_sign: f64,
+        tag: String,
+        det_diam: Option<f64>,
+        cut_info: Option<MidPipeCutInfo>,
+    }
+
+    let mut targets: Vec<FlangeAttachTarget> = Vec::new();
     let mut mode_tag = "edge_path";
     let mut first_rim_diam: Option<f64> = None;
 
@@ -3035,115 +3027,190 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 } else {
                     format!("End{}", idx + 1)
                 };
-                targets.push((
-                    PathAnchor::OriginNormal {
+                targets.push(FlangeAttachTarget {
+                    anchor: PathAnchor::OriginNormal {
                         origin,
                         normal: outward_normal,
                     },
-                    -flip,
+                    dir_sign: -flip,
                     tag,
-                    detected_diameter_mm,
-                ));
+                    det_diam: detected_diameter_mm,
+                    cut_info: None,
+                });
             }
             PipePickTarget::PipeCylinder {
+                body,
                 axis_dir,
                 detected_diameter_mm,
                 click_on_axis,
                 seg_start,
                 seg_end,
-                ..
             } => {
                 if first_rim_diam.is_none() {
                     first_rim_diam = Some(detected_diameter_mm);
                 }
                 mode_tag = if raw_has_face { "pipe_cylinder" } else { "edge_path" };
                 let neg_axis = [-axis_dir[0], -axis_dir[1], -axis_dir[2]];
+                let seg_len = dist3(seg_start, seg_end);
+                let d_start = dist3(click_on_axis, seg_start);
+                let d_end = dist3(click_on_axis, seg_end);
+                let end_snap_tol = 15.0_f64.min(seg_len * 0.15);
+
                 match pos {
-                    "start" => targets.push((
-                        PathAnchor::OriginNormal {
+                    "start" => targets.push(FlangeAttachTarget {
+                        anchor: PathAnchor::OriginNormal {
                             origin: seg_start,
                             normal: neg_axis,
                         },
-                        -flip,
-                        "Start".to_string(),
-                        Some(detected_diameter_mm),
-                    )),
+                        dir_sign: -flip,
+                        tag: "Start".to_string(),
+                        det_diam: Some(detected_diameter_mm),
+                        cut_info: None,
+                    }),
                     "both" => {
-                        targets.push((
-                            PathAnchor::OriginNormal {
+                        targets.push(FlangeAttachTarget {
+                            anchor: PathAnchor::OriginNormal {
                                 origin: seg_start,
                                 normal: neg_axis,
                             },
-                            -flip,
-                            "Start".to_string(),
-                            Some(detected_diameter_mm),
-                        ));
-                        targets.push((
-                            PathAnchor::OriginNormal {
+                            dir_sign: -flip,
+                            tag: "Start".to_string(),
+                            det_diam: Some(detected_diameter_mm),
+                            cut_info: None,
+                        });
+                        targets.push(FlangeAttachTarget {
+                            anchor: PathAnchor::OriginNormal {
                                 origin: seg_end,
                                 normal: axis_dir,
                             },
-                            -flip,
-                            "End".to_string(),
-                            Some(detected_diameter_mm),
-                        ));
+                            dir_sign: -flip,
+                            tag: "End".to_string(),
+                            det_diam: Some(detected_diameter_mm),
+                            cut_info: None,
+                        });
                     }
                     "mid" => {
                         let mid_pt = scale3(add3(seg_start, seg_end), 0.5);
-                        targets.push((
-                            PathAnchor::OriginNormal {
+                        targets.push(FlangeAttachTarget {
+                            anchor: PathAnchor::OriginNormal {
                                 origin: mid_pt,
                                 normal: axis_dir,
                             },
-                            flip,
-                            "Mid".to_string(),
-                            Some(detected_diameter_mm),
-                        ));
+                            dir_sign: flip,
+                            tag: "Mid".to_string(),
+                            det_diam: Some(detected_diameter_mm),
+                            cut_info: Some(MidPipeCutInfo {
+                                body,
+                                seg_start,
+                                seg_end,
+                                origin: mid_pt,
+                                axis_dir,
+                            }),
+                        });
                     }
-                    "click" => targets.push((
-                        PathAnchor::OriginNormal {
+                    "click" => targets.push(FlangeAttachTarget {
+                        anchor: PathAnchor::OriginNormal {
                             origin: click_on_axis,
                             normal: axis_dir,
                         },
-                        flip,
-                        "Click".to_string(),
-                        Some(detected_diameter_mm),
-                    )),
+                        dir_sign: flip,
+                        tag: "Click".to_string(),
+                        det_diam: Some(detected_diameter_mm),
+                        cut_info: Some(MidPipeCutInfo {
+                            body,
+                            seg_start,
+                            seg_end,
+                            origin: click_on_axis,
+                            axis_dir,
+                        }),
+                    }),
                     "custom_t" => {
                         let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
                         let pt = add3(seg_start, scale3(sub3(seg_end, seg_start), tratio));
-                        targets.push((
-                            PathAnchor::OriginNormal {
+                        targets.push(FlangeAttachTarget {
+                            anchor: PathAnchor::OriginNormal {
                                 origin: pt,
                                 normal: axis_dir,
                             },
-                            flip,
-                            "Custom".to_string(),
-                            Some(detected_diameter_mm),
-                        ));
+                            dir_sign: flip,
+                            tag: "Custom".to_string(),
+                            det_diam: Some(detected_diameter_mm),
+                            cut_info: Some(MidPipeCutInfo {
+                                body,
+                                seg_start,
+                                seg_end,
+                                origin: pt,
+                                axis_dir,
+                            }),
+                        });
                     }
-                    _ => {
-                        // 기본값("end"): 클릭한 위치에서 더 가까운 파이프 끝단에 자동 스냅!
-                        if dist3(click_on_axis, seg_start) < dist3(click_on_axis, seg_end) {
-                            targets.push((
-                                PathAnchor::OriginNormal {
+                    "end" => {
+                        // 명시적 "end": 클릭한 위치에서 더 가까운 파이프 끝단에 스냅
+                        if d_start < d_end {
+                            targets.push(FlangeAttachTarget {
+                                anchor: PathAnchor::OriginNormal {
                                     origin: seg_start,
                                     normal: neg_axis,
                                 },
-                                -flip,
-                                "NearEnd".to_string(),
-                                Some(detected_diameter_mm),
-                            ));
+                                dir_sign: -flip,
+                                tag: "NearEnd".to_string(),
+                                det_diam: Some(detected_diameter_mm),
+                                cut_info: None,
+                            });
                         } else {
-                            targets.push((
-                                PathAnchor::OriginNormal {
+                            targets.push(FlangeAttachTarget {
+                                anchor: PathAnchor::OriginNormal {
                                     origin: seg_end,
                                     normal: axis_dir,
                                 },
-                                -flip,
-                                "NearEnd".to_string(),
-                                Some(detected_diameter_mm),
-                            ));
+                                dir_sign: -flip,
+                                tag: "NearEnd".to_string(),
+                                det_diam: Some(detected_diameter_mm),
+                                cut_info: None,
+                            });
+                        }
+                    }
+                    _ => {
+                        // 기본값("auto"): 끝단 15mm 이내 클릭 시 해당 끝단에 스냅, 중간 클릭 시 클릭 지점에 중간 삽입 + 자동 절단
+                        if d_start <= end_snap_tol {
+                            targets.push(FlangeAttachTarget {
+                                anchor: PathAnchor::OriginNormal {
+                                    origin: seg_start,
+                                    normal: neg_axis,
+                                },
+                                dir_sign: -flip,
+                                tag: "NearEnd".to_string(),
+                                det_diam: Some(detected_diameter_mm),
+                                cut_info: None,
+                            });
+                        } else if d_end <= end_snap_tol {
+                            targets.push(FlangeAttachTarget {
+                                anchor: PathAnchor::OriginNormal {
+                                    origin: seg_end,
+                                    normal: axis_dir,
+                                },
+                                dir_sign: -flip,
+                                tag: "NearEnd".to_string(),
+                                det_diam: Some(detected_diameter_mm),
+                                cut_info: None,
+                            });
+                        } else {
+                            targets.push(FlangeAttachTarget {
+                                anchor: PathAnchor::OriginNormal {
+                                    origin: click_on_axis,
+                                    normal: axis_dir,
+                                },
+                                dir_sign: flip,
+                                tag: "MidPipe".to_string(),
+                                det_diam: Some(detected_diameter_mm),
+                                cut_info: Some(MidPipeCutInfo {
+                                    body,
+                                    seg_start,
+                                    seg_end,
+                                    origin: click_on_axis,
+                                    axis_dir,
+                                }),
+                            });
                         }
                     }
                 }
@@ -3160,26 +3227,62 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 match pos {
                     "start" => {
                         let (a, inward) = resolved.start_anchor();
-                        targets.push((a, inward * flip, "Start".to_string(), None));
+                        targets.push(FlangeAttachTarget {
+                            anchor: a,
+                            dir_sign: inward * flip,
+                            tag: "Start".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
                     }
                     "both" => {
                         let (sa, s_inward) = resolved.start_anchor();
                         let (ea, e_inward) = resolved.end_anchor();
-                        targets.push((sa, s_inward * flip, "Start".to_string(), None));
-                        targets.push((ea, e_inward * flip, "End".to_string(), None));
+                        targets.push(FlangeAttachTarget {
+                            anchor: sa,
+                            dir_sign: s_inward * flip,
+                            tag: "Start".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
+                        targets.push(FlangeAttachTarget {
+                            anchor: ea,
+                            dir_sign: e_inward * flip,
+                            tag: "End".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
                     }
                     "mid" => {
                         let (a, dir) = resolved.mid_anchor();
-                        targets.push((a, dir * flip, "Mid".to_string(), None));
+                        targets.push(FlangeAttachTarget {
+                            anchor: a,
+                            dir_sign: dir * flip,
+                            tag: "Mid".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
                     }
                     "custom_t" => {
                         let t_ratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
                         let (a, dir) = resolved.custom_anchor(t_ratio);
-                        targets.push((a, dir * flip, "Custom".to_string(), None));
+                        targets.push(FlangeAttachTarget {
+                            anchor: a,
+                            dir_sign: dir * flip,
+                            tag: "Custom".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
                     }
                     _ => {
                         let (a, inward) = resolved.end_anchor();
-                        targets.push((a, inward * flip, "End".to_string(), None));
+                        targets.push(FlangeAttachTarget {
+                            anchor: a,
+                            dir_sign: inward * flip,
+                            tag: "End".to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                        });
                     }
                 }
             }
@@ -3188,8 +3291,18 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
 
     let mut created_bodies: Vec<String> = Vec::new();
     let mut resolved_dns: Vec<u16> = Vec::new();
+    let mut pipe_cut_done = false;
+    let mut any_pair_created = false;
+    let mut cut_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for (anchor, dir_sign, tag, det_diam) in targets {
+    for (t_idx, FlangeAttachTarget {
+        anchor,
+        dir_sign,
+        tag,
+        det_diam,
+        cut_info,
+    }) in targets.into_iter().enumerate()
+    {
         let dn = if auto_dn {
             if let Some(d_mm) = det_diam {
                 if let Some((auto_d, kind)) = detect_dn_from_diameter(std, d_mm) {
@@ -3230,23 +3343,155 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 tr!(format!("{rating} DN{dn} 규격은 Weld Neck(WN) 데이터가 없습니다."), format!("Weld Neck (WN) data is not available for {rating} DN{dn}.")),
             ));
         }
-        let pipe_id = find_pipe_default(std, dn).map(|ps| ps.id()).unwrap_or(dn as f64);
+        let pspec_opt = find_pipe_default(std, dn);
+        let pipe_id = pspec_opt.map(|ps| ps.id()).unwrap_or(dn as f64);
+        let pipe_od = pspec_opt
+            .map(|ps| ps.od)
+            .unwrap_or_else(|| det_diam.unwrap_or(dn as f64 + 10.0));
 
+        let is_rf = facing == "rf";
+        let rf_h = if is_rf { fspec.rf_h } else { 0.0 };
+        let z_rf = rf_h;
+        let z_back = match std {
+            Standard::Ks => fspec.tf.max(z_rf + 0.5),
+            Standard::Asme => rf_h + fspec.tf,
+        };
+        let z_end = match ftype {
+            "so" => fspec
+                .y_so
+                .map(|y_so| match std {
+                    Standard::Ks => y_so.max(z_back),
+                    Standard::Asme => {
+                        if fspec.rating == "CL150" || fspec.rating == "CL300" {
+                            if is_rf { y_so.max(z_back) } else { (y_so - fspec.rf_h).max(z_back) }
+                        } else {
+                            (z_rf + y_so).max(z_back)
+                        }
+                    }
+                })
+                .unwrap_or(z_back),
+            "wn" => fspec
+                .y_wn
+                .map(|y_wn| {
+                    if fspec.rating == "CL150" || fspec.rating == "CL300" {
+                        if is_rf { y_wn.max(z_back) } else { (y_wn - fspec.rf_h).max(z_back) }
+                    } else {
+                        (z_rf + y_wn).max(z_back)
+                    }
+                })
+                .unwrap_or(z_back),
+            _ => z_back,
+        };
+
+        let unique_tag = if t_idx == 0 || tag.ends_with(&format!("{}", t_idx + 1)) {
+            tag.clone()
+        } else {
+            format!("{tag}{}", t_idx + 1)
+        };
         let base_label = format!(
-            "Flange {std_str} {rating} DN{dn} {}-{} [{tag}]",
+            "Flange {std_str} {rating} DN{dn} {}-{} [{unique_tag}]",
             ftype.to_uppercase(),
             facing.to_uppercase()
         );
-        if pair {
+        let effective_pair = pair || (cut_info.is_some() && auto_pair_mid);
+        if effective_pair {
+            any_pair_created = true;
+        }
+
+        // 기존 파이프 원통면 중간에 플랜지를 삽입하는 경우 스풀 분할(자동 절단 + 끝단/엘보 간섭 방지 안전 클램핑) 수행
+        let mut effective_user_off = user_off;
+        if cut_pipe_enabled {
+            if let Some(ref ci) = cut_info {
+                let raw_anchor_pt = add3(ci.origin, scale3(ci.axis_dir, user_off));
+                let (cut_rel_min, cut_rel_max) = if effective_pair {
+                    let half_cut = match ftype {
+                        "so" => gap * 0.5 + rf_h,
+                        "wn" => gap * 0.5 + z_end,
+                        _ => gap * 0.5 + z_back,
+                    }
+                    .max(1.0);
+                    (-half_cut, half_cut)
+                } else {
+                    let sgn = if dir_sign >= 0.0 { 1.0 } else { -1.0 };
+                    let z_min = -gap.max(2.0);
+                    let z_max = match ftype {
+                        "so" => rf_h.max(0.5),
+                        "wn" => z_end,
+                        _ => z_back,
+                    };
+                    let a = sgn * z_min;
+                    let b = sgn * z_max;
+                    (a.min(b), a.max(b))
+                };
+                let cut_span = (cut_rel_max - cut_rel_min).max(2.0);
+                let seg_len = dist3(ci.seg_start, ci.seg_end);
+
+                if let Some(delta) = clamp_mid_pipe_cut_delta(
+                    ci.seg_start,
+                    ci.seg_end,
+                    ci.axis_dir,
+                    raw_anchor_pt,
+                    cut_rel_min,
+                    cut_rel_max,
+                ) {
+                    if delta.abs() > 0.1 {
+                        effective_user_off += delta;
+                        log::log(
+                            Level::Info,
+                            &tr!(
+                                format!("파이프 끝단·엘보 간섭 방지를 위해 플랜지 중간 삽입 위치를 안전 구간으로 {delta:+.1}mm 자동 보정했습니다."),
+                                format!("Clamped mid-pipe flange insertion by {delta:+.1}mm to keep clear of pipe ends/elbows.")
+                            ),
+                        );
+                    }
+                    let clamped_pt = add3(ci.origin, scale3(ci.axis_dir, effective_user_off));
+                    let cut_center =
+                        add3(clamped_pt, scale3(ci.axis_dir, (cut_rel_min + cut_rel_max) * 0.5));
+                    let target_body_name = if cut_bodies.contains(&ci.body) {
+                        find_split_pipe_body_containing(&ci.body, cut_center)
+                            .unwrap_or_else(|| ci.body.clone())
+                    } else {
+                        ci.body.clone()
+                    };
+                    routing::cut_existing_pipe_at_frame(
+                        &target_body_name,
+                        cut_center,
+                        ci.axis_dir,
+                        cut_span,
+                        pipe_od + 6.0,
+                        &base_label,
+                    )?;
+                    cut_bodies.insert(ci.body.clone());
+                    pipe_cut_done = true;
+                } else {
+                    log::log(
+                        Level::Warn,
+                        &tr!(
+                            format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 플랜지 절단 폭({cut_span:.1}mm)보다 짧아 자동 절단을 건너뜁니다."),
+                            format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than flange cut span ({cut_span:.1}mm).")
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 스케치/3D 모서리 앵커인 경우 1회만 월드 프레임을 해석해 맞댐쌍/가스켓에서 재사용(임시 평면 최소화)
+        let (a_orig, a_norm) = resolve_anchor_frame(&anchor, &base_label)?;
+        let resolved_anchor = PathAnchor::OriginNormal {
+            origin: a_orig,
+            normal: a_norm,
+        };
+
+        if effective_pair {
             let b1 = attach_flange_on_path_end(
                 std,
                 dn,
                 p,
                 ftype,
                 facing,
-                &anchor,
+                &resolved_anchor,
                 -dir_sign,
-                user_off - dir_sign * (gap / 2.0),
+                effective_user_off - dir_sign * (gap / 2.0),
                 pipe_id,
                 None,
                 &format!("{base_label} A"),
@@ -3258,9 +3503,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 p,
                 ftype,
                 facing,
-                &anchor,
+                &resolved_anchor,
                 dir_sign,
-                user_off + dir_sign * (gap / 2.0),
+                effective_user_off + dir_sign * (gap / 2.0),
                 pipe_id,
                 None,
                 &format!("{base_label} B"),
@@ -3275,10 +3520,10 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                     dn,
                     fspec,
                     pipe_id,
-                    &anchor,
-                    user_off,
+                    &resolved_anchor,
+                    effective_user_off,
                     gap,
-                    &tag,
+                    &unique_tag,
                     lib_ctx,
                 )? {
                     created_bodies.push(gb);
@@ -3291,9 +3536,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 p,
                 ftype,
                 facing,
-                &anchor,
+                &resolved_anchor,
                 dir_sign,
-                user_off,
+                effective_user_off,
                 pipe_id,
                 None,
                 &base_label,
@@ -3308,10 +3553,10 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                     dn,
                     fspec,
                     pipe_id,
-                    &anchor,
-                    user_off - dir_sign * (gap * 0.5),
+                    &resolved_anchor,
+                    effective_user_off - dir_sign * (gap * 0.5),
                     gap,
-                    &tag,
+                    &unique_tag,
                     lib_ctx,
                 )? {
                     created_bodies.push(gb);
@@ -3322,7 +3567,10 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
 
     log::log(
         Level::Info,
-        &tr!(format!("경로 플랜지 부착 완료: {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={pair}, gasket={include_gasket})", created_bodies), format!("Attached flange(s): {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={pair}, gasket={include_gasket})", created_bodies)),
+        &tr!(
+            format!("경로 플랜지 부착 완료: {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies),
+            format!("Attached flange(s): {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies)
+        ),
     );
     Ok(json!({
         "status": "ok",
@@ -3332,7 +3580,8 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         "circular_rim_diameter_mm": first_rim_diam,
         "material": lib_ctx.material_name(),
         "bodies": created_bodies,
-        "pair_mating": pair,
+        "pair_mating": any_pair_created,
+        "pipe_cut": pipe_cut_done,
         "include_gasket": include_gasket,
         "gasket_gap_mm": gap
     })
@@ -3361,12 +3610,12 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             || item.as_object().map(|o| o.contains_key("face")).unwrap_or(false)
     });
     let picked = resolve_pipe_targets(sel, "path_selection")?;
-    let primary = picked.into_iter().next().ok_or_else(|| {
-        invalid_input(
+    if picked.is_empty() {
+        return Err(invalid_input(
             "path_selection",
             tr!("유효한 밸브 삽입 대상을 찾지 못했습니다.", "No valid target found for valve insertion."),
-        )
-    })?;
+        ));
+    }
 
     let std = parse_standard(&p.standard)?;
     let fallback_dn = parse_dn("dn", &p.dn, "50")?;
@@ -3376,566 +3625,601 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         Standard::Ks => ("rating_ks", p.rating_ks.as_deref().unwrap_or("10K")),
         Standard::Asme => ("rating_asme", p.rating_asme.as_deref().unwrap_or("CL150")),
     };
-    let pos = p.valve_position.as_deref().unwrap_or("mid");
+    let pos = p.valve_position.as_deref().unwrap_or("auto");
     let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
     let stem_angle_deg = p.stem_angle_deg.unwrap_or(0.0);
     let include_gasket = p.include_gasket.unwrap_or(false);
+    let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
+    let std_code = if std == Standard::Ks { "KS B 2350" } else { "ASME B16.10" };
+
+    struct ValveCutInfo {
+        body: String,
+        seg_start: [f64; 3],
+        seg_end: [f64; 3],
+        axis_dir: [f64; 3],
+    }
 
     struct ValveAnchorPick {
         anchor: PathAnchor,
         mode_tag: &'static str,
         is_rim: bool,
         detected_diam: Option<f64>,
-        cut_pipe_info: Option<(String, f64)>,
+        cut_pipe_info: Option<ValveCutInfo>,
     }
-    let ValveAnchorPick {
+
+    let total_picks = picked.len();
+    let mut picks: Vec<ValveAnchorPick> = Vec::with_capacity(total_picks);
+    for target in picked {
+        let pick = match target {
+            PipePickTarget::PipeEnd {
+                origin,
+                outward_normal,
+                detected_diameter_mm,
+                ..
+            } => ValveAnchorPick {
+                anchor: PathAnchor::OriginNormal {
+                    origin,
+                    normal: outward_normal,
+                },
+                mode_tag: if raw_has_face { "pipe_end" } else { "edge_path" },
+                is_rim: true,
+                detected_diam: detected_diameter_mm,
+                cut_pipe_info: None,
+            },
+            PipePickTarget::PipeCylinder {
+                body,
+                axis_dir,
+                detected_diameter_mm,
+                click_on_axis,
+                seg_start,
+                seg_end,
+            } => {
+                let origin = match pos {
+                    "start" => seg_start,
+                    "end" => seg_end,
+                    "mid" => scale3(add3(seg_start, seg_end), 0.5),
+                    "custom_t" => {
+                        let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
+                        add3(seg_start, scale3(sub3(seg_end, seg_start), tratio))
+                    }
+                    // "auto" 또는 "click": 기존 파이프 원통면 클릭 지점에 바로 삽입!
+                    _ => click_on_axis,
+                };
+                ValveAnchorPick {
+                    anchor: PathAnchor::OriginNormal {
+                        origin,
+                        normal: axis_dir,
+                    },
+                    mode_tag: if raw_has_face { "pipe_cylinder" } else { "edge_path" },
+                    is_rim: false,
+                    detected_diam: Some(detected_diameter_mm),
+                    cut_pipe_info: Some(ValveCutInfo {
+                        body,
+                        seg_start,
+                        seg_end,
+                        axis_dir,
+                    }),
+                }
+            }
+            PipePickTarget::Path(raw_path) => {
+                let resolved = match raw_path {
+                    ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
+                        sketch,
+                        curves: reorder_connected_curves(&curves),
+                    },
+                    other => other,
+                };
+                let mt = resolved.mode_tag();
+                let a = match pos {
+                    "start" => resolved.start_anchor().0,
+                    "end" => resolved.end_anchor().0,
+                    "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
+                    _ => resolved.mid_anchor().0,
+                };
+                ValveAnchorPick {
+                    anchor: a,
+                    mode_tag: mt,
+                    is_rim: false,
+                    detected_diam: None,
+                    cut_pipe_info: None,
+                }
+            }
+        };
+        picks.push(pick);
+    }
+
+    // 90° 배수 회전각일 때만 볼트홀 위상이 100% 유지되므로 v0.5.0 조작부 포함 .sc 밸브 사용 가능
+    let is_90_mult = {
+        let r = stem_angle_deg.rem_euclid(90.0);
+        r < 0.05 || (90.0 - r) < 0.05
+    };
+    let allow_valve_sc = lib_ctx.library_has_valve_operators() && is_90_mult;
+
+    let mut created: Vec<String> = Vec::new();
+    let mut resolved_dns: Vec<u16> = Vec::new();
+    let mut any_pipe_cut = false;
+    let mut primary_mode_tag = "edge_path";
+    let mut first_ftf = 0.0_f64;
+    let mut cut_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for (v_idx, ValveAnchorPick {
         anchor,
         mode_tag,
         is_rim,
         detected_diam,
         cut_pipe_info,
-    } = match primary {
-        PipePickTarget::PipeEnd {
-            origin,
-            outward_normal,
-            detected_diameter_mm,
-            ..
-        } => ValveAnchorPick {
-            anchor: PathAnchor::OriginNormal {
-                origin,
-                normal: outward_normal,
-            },
-            mode_tag: if raw_has_face { "pipe_end" } else { "edge_path" },
-            is_rim: true,
-            detected_diam: detected_diameter_mm,
-            cut_pipe_info: None,
-        },
-        PipePickTarget::PipeCylinder {
-            body,
-            axis_dir,
-            detected_diameter_mm,
-            click_on_axis,
-            seg_start,
-            seg_end,
-        } => {
-            let seg_len = dist3(seg_start, seg_end);
-            let origin = match pos {
-                "start" => seg_start,
-                "end" => seg_end,
-                "click" => click_on_axis,
-                "custom_t" => {
-                    let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
-                    add3(seg_start, scale3(sub3(seg_end, seg_start), tratio))
+    }) in picks.into_iter().enumerate()
+    {
+        if v_idx == 0 {
+            primary_mode_tag = mode_tag;
+        }
+        let dn = if auto_dn {
+            if let Some(d_mm) = detected_diam {
+                if let Some((auto_d, kind)) = detect_dn_from_diameter(std, d_mm) {
+                    log::log(
+                        Level::Info,
+                        &tr!(
+                            format!("파이프 {kind} Ø{d_mm:.1}mm 감지 → DN{auto_d} 밸브 자동 적용"),
+                            format!("Detected pipe {kind} Ø{d_mm:.1}mm → auto-selected DN{auto_d} valve")
+                        ),
+                    );
+                    auto_d
+                } else {
+                    fallback_dn
                 }
-                _ => scale3(add3(seg_start, seg_end), 0.5),
-            };
-            ValveAnchorPick {
-                anchor: PathAnchor::OriginNormal {
-                    origin,
-                    normal: axis_dir,
-                },
-                mode_tag: if raw_has_face { "pipe_cylinder" } else { "edge_path" },
-                is_rim: false,
-                detected_diam: Some(detected_diameter_mm),
-                cut_pipe_info: Some((body, seg_len)),
-            }
-        }
-        PipePickTarget::Path(raw_path) => {
-            let resolved = match raw_path {
-                ResolvedPath::Sketch { sketch, curves } => ResolvedPath::Sketch {
-                    sketch,
-                    curves: reorder_connected_curves(&curves),
-                },
-                other => other,
-            };
-            let mt = resolved.mode_tag();
-            let a = match pos {
-                "start" => resolved.start_anchor().0,
-                "end" => resolved.end_anchor().0,
-                "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
-                _ => resolved.mid_anchor().0,
-            };
-            ValveAnchorPick {
-                anchor: a,
-                mode_tag: mt,
-                is_rim: false,
-                detected_diam: None,
-                cut_pipe_info: None,
-            }
-        }
-    };
-
-    let dn = if auto_dn {
-        if let Some(d_mm) = detected_diam {
-            if let Some((auto_d, kind)) = detect_dn_from_diameter(std, d_mm) {
-                log::log(
-                    Level::Info,
-                    &tr!(
-                        format!("파이프 {kind} Ø{d_mm:.1}mm 감지 → DN{auto_d} 밸브 자동 적용"),
-                        format!("Detected pipe {kind} Ø{d_mm:.1}mm → auto-selected DN{auto_d} valve")
-                    ),
-                );
-                auto_d
             } else {
                 fallback_dn
             }
         } else {
             fallback_dn
-        }
-    } else {
-        fallback_dn
-    };
-
-    let vspec = find_valve(dn).ok_or_else(|| {
-        invalid_input("dn", tr!(format!("DN{dn} 규격의 밸브 면간거리 데이터가 없습니다."), format!("Valve face-to-face dimension not available for DN{dn}.")))
-    })?;
-    let fspec = find_flange(std, rating, dn).ok_or_else(|| {
-        invalid_input(
-            rating_field,
-            tr!(format!("선택한 밸브 플랜지 규격({std:?} {rating} DN{dn})은 지원되지 않습니다."), format!("Unsupported valve flange spec ({std:?} {rating} DN{dn}).")),
-        )
-    })?;
-    let pspec = find_pipe_default(std, dn).ok_or_else(|| {
-        invalid_input("dn", tr!(format!("DN{dn} 배관 치수 데이터가 없습니다."), format!("Pipe dimension data not available for DN{dn}.")))
-    })?;
-
-    let ftf = match vtype {
-        "ball" => vspec.l_ball,
-        "globe" => vspec.l_globe,
-        "check" => vspec.l_check,
-        "butterfly" => vspec.l_butterfly,
-        _ => vspec.l_gate,
-    };
-    let half_l = ftf / 2.0;
-
-    // 파이프 끝단 면/림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 외향 반길이+가스켓간격 자동 오프셋
-    let v_off = p.valve_offset.unwrap_or(0.0) + if is_rim { half_l + gap } else { 0.0 };
-    let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
-    let v_label = format!("Valve {} {std_str} {rating} DN{dn}", vtype.to_uppercase());
-
-    // 밸브 중심 평면 생성
-    let anchor_plane = format!("{v_label} AnchorPl");
-    create_anchor_plane(&anchor, &anchor_plane)?;
-
-    let center_plane = if v_off.abs() > 0.05 {
-        let cp = format!("{v_label} CenterPl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": anchor_plane, "offset": v_off, "name": cp }),
-        )?;
-        cp
-    } else {
-        anchor_plane.clone()
-    };
-
-    let pipe_od = pspec.od;
-    let pipe_id = pspec.id();
-
-    // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브+가스켓 폭만큼 기존 파이프 자동 절단(스풀 분할)
-    let mut pipe_cut_done = false;
-    if p.cut_existing_pipe.unwrap_or(true) {
-        if let Some((ref target_pipe_body, seg_len)) = cut_pipe_info {
-            let cut_span = ftf + 2.0 * gap;
-            if seg_len > cut_span + 6.0 {
-                routing::cut_existing_pipe_for_valve(
-                    target_pipe_body,
-                    &center_plane,
-                    cut_span,
-                    pipe_od + 6.0,
-                    &v_label,
-                )?;
-                pipe_cut_done = true;
-            } else {
-                log::log(
-                    Level::Warn,
-                    &tr!(
-                        format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 밸브 폭({cut_span:.1}mm)보다 짧아 자동 절단을 건너뜁니다."),
-                        format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than valve span ({cut_span:.1}mm).")
-                    ),
-                );
-            }
-        }
-    }
-
-    let valve_sc_rel = format!("valves/{vtype}.sc");
-    let valve_cfg = format!("{std_str}_{rating}_DN{dn}");
-    let valve_body: String = if let Some(item) = lib_ctx.insert_or_copy_sc(&valve_sc_rel, Some(&valve_cfg), None, &v_label)? {
-        lib_ctx.align_to_plane(&item, "XY", &center_plane, false)?;
-        item.name
-    } else {
-        let std_code = if std == Standard::Ks { "KS B 2350" } else { "ASME B16.10" };
-        let v_pn = format!("VLV-{}-{std_str}-{rating}-DN{dn}", vtype.to_uppercase());
-        let v_desc = format!("{v_label} L={ftf:.0}mm ({std_code})");
-        let bolt_spec = fspec.bolt_spec_label();
-        let comp_id = lib_ctx.begin_parametric_component_with_bom(
-            &v_label,
-            &v_pn,
-            &v_desc,
-            std_code,
-            tr!("밸브", "Valve"),
-            None,
-            Some(&bolt_spec),
-        )?;
-        let start_pl = format!("{v_label} StartPl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": center_plane, "offset": -half_l, "name": start_pl }),
-        )?;
-
-        let valve_body: String;
-        if vtype == "butterfly" {
-        // 웨이퍼 버터플라이 밸브: 짧은 면간거리의 웨이퍼 링 바디 + 내경 관통
-        let wafer_od = fspec.rf_od.max(pipe_od + 24.0).min(fspec.pcd - fspec.bolt_hole_d - 2.0);
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": start_pl, "name": format!("{v_label} WaferSk") }),
-        )?;
-        run_cmd(
-            "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": wafer_od / 2.0 }),
-        )?;
-        run_cmd("sketch.finish", json!({}))?;
-        let out = run_cmd(
-            "solid.extrude",
-            json!({
-                "distance": ftf,
-                "operation": "new",
-                "body_name": v_label,
-                "name": format!("{v_label} Body")
-            }),
-        )?;
-        valve_body = out
-            .get("created_bodies")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or(&v_label)
-            .to_string();
-    } else {
-        // 플랜지형 밸브(Gate / Ball / Globe / Check): 양단 볼트 플랜지 + 중앙 밸브 바디
-        let tf = fspec.tf.min(ftf * 0.25).max(8.0);
-        let body_len = (ftf - 2.0 * tf).max(10.0);
-
-        // 1) 입구측 일체형 플랜지 (새 바디 생성)
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": start_pl, "name": format!("{v_label} Flg1Sk") }),
-        )?;
-        run_cmd(
-            "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": fspec.od / 2.0 }),
-        )?;
-        run_cmd("sketch.finish", json!({}))?;
-        let out = run_cmd(
-            "solid.extrude",
-            json!({
-                "distance": tf,
-                "operation": "new",
-                "body_name": v_label,
-                "name": format!("{v_label} FlangeIn")
-            }),
-        )?;
-        valve_body = out
-            .get("created_bodies")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or(&v_label)
-            .to_string();
-
-        // 2) 출구측 일체형 플랜지
-        let flg2_pl = format!("{v_label} Flg2Pl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": center_plane, "offset": half_l - tf, "name": flg2_pl }),
-        )?;
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": flg2_pl, "name": format!("{v_label} Flg2Sk") }),
-        )?;
-        run_cmd(
-            "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": fspec.od / 2.0 }),
-        )?;
-        run_cmd("sketch.finish", json!({}))?;
-        run_cmd(
-            "solid.extrude",
-            json!({
-                "distance": tf,
-                "operation": "join",
-                "targets": [valve_body],
-                "name": format!("{v_label} FlangeOut")
-            }),
-        )?;
-
-        // 3) 중앙 밸브 바디 (Globe/Ball은 중앙 팽창 테이퍼, Gate/Check는 원통 + 중앙 칼라)
-        let body_start_pl = format!("{v_label} BodyStartPl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": center_plane, "offset": -body_len / 2.0 - 0.5, "name": body_start_pl }),
-        )?;
-        let neck_od = (pipe_od * 1.18).min(fspec.rf_od.max(pipe_od + 12.0));
-        let bulge_od = (pipe_od * 1.48).min(fspec.pcd - fspec.bolt_hole_d - 4.0).max(neck_od + 4.0);
-
-        if vtype == "globe" || vtype == "ball" {
-            let half_b = body_len / 2.0 + 0.5;
-            let deg_up = (((bulge_od - neck_od) / 2.0) / half_b).atan().to_degrees();
-            // 전반부 팽창
-            run_cmd(
-                "sketch.create",
-                json!({ "plane": body_start_pl, "name": format!("{v_label} Body1Sk") }),
-            )?;
-            run_cmd(
-                "sketch.circle.center",
-                json!({ "center": [0.0, 0.0], "radius": neck_od / 2.0 }),
-            )?;
-            run_cmd("sketch.finish", json!({}))?;
-            run_cmd(
-                "solid.extrude",
-                json!({
-                    "distance": half_b,
-                    "taper": format!("{deg_up:.4} deg"),
-                    "operation": "join",
-                    "targets": [valve_body],
-                    "name": format!("{v_label} BodyHalf1")
-                }),
-            )?;
-            // 후반부 축소
-            let deg_dn = (((neck_od - bulge_od) / 2.0) / half_b).atan().to_degrees();
-            run_cmd(
-                "sketch.create",
-                json!({ "plane": center_plane, "name": format!("{v_label} Body2Sk") }),
-            )?;
-            run_cmd(
-                "sketch.circle.center",
-                json!({ "center": [0.0, 0.0], "radius": bulge_od / 2.0 }),
-            )?;
-            run_cmd("sketch.finish", json!({}))?;
-            run_cmd(
-                "solid.extrude",
-                json!({
-                    "distance": half_b,
-                    "taper": format!("{deg_dn:.4} deg"),
-                    "operation": "join",
-                    "targets": [valve_body],
-                    "name": format!("{v_label} BodyHalf2")
-                }),
-            )?;
-        } else {
-            // Gate / Check: 메인 원통 + 중앙 보강 링
-            run_cmd(
-                "sketch.create",
-                json!({ "plane": body_start_pl, "name": format!("{v_label} BodyCylSk") }),
-            )?;
-            run_cmd(
-                "sketch.circle.center",
-                json!({ "center": [0.0, 0.0], "radius": neck_od / 2.0 }),
-            )?;
-            run_cmd("sketch.finish", json!({}))?;
-            run_cmd(
-                "solid.extrude",
-                json!({
-                    "distance": body_len + 1.0,
-                    "operation": "join",
-                    "targets": [valve_body],
-                    "name": format!("{v_label} BodyMain")
-                }),
-            )?;
-            let collar_l = (body_len * 0.45).clamp(12.0, 120.0);
-            let collar_pl = format!("{v_label} CollarPl");
-            run_cmd(
-                "construct.plane.offset",
-                json!({ "base": center_plane, "offset": -collar_l / 2.0, "name": collar_pl }),
-            )?;
-            run_cmd(
-                "sketch.create",
-                json!({ "plane": collar_pl, "name": format!("{v_label} CollarSk") }),
-            )?;
-            run_cmd(
-                "sketch.circle.center",
-                json!({ "center": [0.0, 0.0], "radius": bulge_od / 2.0 }),
-            )?;
-            run_cmd("sketch.finish", json!({}))?;
-            run_cmd(
-                "solid.extrude",
-                json!({
-                    "distance": collar_l,
-                    "operation": "join",
-                    "targets": [valve_body],
-                    "name": format!("{v_label} BodyCollar")
-                }),
-            )?;
-        }
-
-        // 4) 양단 플랜지 볼트홀 일괄 관통 (입구/출구 플랜지 모두 관통)
-        let cut_pl = format!("{v_label} CutPl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": center_plane, "offset": -half_l - 2.0, "name": cut_pl }),
-        )?;
-        let r_pcd = fspec.pcd / 2.0;
-        let n = fspec.bolt_qty as usize;
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": cut_pl, "name": format!("{v_label} HolesSk") }),
-        )?;
-        for i in 0..n {
-            let angle = std::f64::consts::PI / (n as f64)
-                + (i as f64) * (2.0 * std::f64::consts::PI / (n as f64));
-            run_cmd(
-                "sketch.circle.center",
-                json!({
-                    "center": [r_pcd * angle.cos(), r_pcd * angle.sin()],
-                    "radius": fspec.bolt_hole_d / 2.0
-                }),
-            )?;
-        }
-        run_cmd("sketch.finish", json!({}))?;
-        run_cmd(
-            "solid.extrude",
-            json!({
-                "distance": ftf + 4.0,
-                "operation": "cut",
-                "targets": [valve_body],
-                "name": format!("{v_label} BoltHoles")
-            }),
-        )?;
-    }
-
-    // 5) 밸브 유로 내경 관통
-    if pipe_id > 0.1 {
-        let bore_pl = format!("{v_label} BorePl");
-        run_cmd(
-            "construct.plane.offset",
-            json!({ "base": center_plane, "offset": -half_l - 2.0, "name": bore_pl }),
-        )?;
-        run_cmd(
-            "sketch.create",
-            json!({ "plane": bore_pl, "name": format!("{v_label} BoreSk") }),
-        )?;
-        run_cmd(
-            "sketch.circle.center",
-            json!({ "center": [0.0, 0.0], "radius": pipe_id / 2.0 }),
-        )?;
-        run_cmd("sketch.finish", json!({}))?;
-        run_cmd(
-            "solid.extrude",
-            json!({
-                "distance": ftf + 4.0,
-                "operation": "cut",
-                "targets": [valve_body],
-                "name": format!("{v_label} Bore")
-            }),
-        )?;
-    }
-    // 5-2) 밸브 조작부(보닛·핸드휠 / 레버 / 점검 커버) 3D 디테일 추가
-    if let Some((a_orig, a_norm)) = resolve_anchor_origin_normal(&anchor, &anchor_plane) {
-        let valve_center = add3(a_orig, scale3(a_norm, v_off));
-        routing::add_valve_operator(
-            vtype,
-            valve_center,
-            a_norm,
-            stem_angle_deg,
-            pipe_od,
-            fspec.od,
-            ftf,
-            &valve_body,
-            &v_label,
-        )?;
-    }
-
-    lib_ctx.apply_material_to_body(&valve_body)?;
-    lib_ctx.finish_parametric_component(comp_id);
-    valve_body
-    };
-
-    // 6) 양쪽 상대 파이프 플랜지 (+ 선택 시 가스켓 링 2매) 자동 부착
-    let mut created = vec![valve_body.clone()];
-    if p.include_mating_flanges.unwrap_or(true) {
-        let default_ft = if fspec.y_so.is_some() && fspec.bore_so.is_some() {
-            "so"
-        } else if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
-            "wn"
-        } else {
-            "bl"
         };
-        let f_in = attach_flange_on_path_end(
-            std,
-            dn,
-            p,
-            default_ft,
-            "rf",
-            &anchor,
-            -1.0,
-            v_off - half_l - gap,
-            pipe_id,
-            None,
-            &format!("{v_label} MatingFlangeIn"),
-            lib_ctx,
-        )?;
-        let f_out = attach_flange_on_path_end(
-            std,
-            dn,
-            p,
-            default_ft,
-            "rf",
-            &anchor,
-            1.0,
-            v_off + half_l + gap,
-            pipe_id,
-            None,
-            &format!("{v_label} MatingFlangeOut"),
-            lib_ctx,
-        )?;
-        created.push(f_in);
-        created.push(f_out);
+        resolved_dns.push(dn);
 
-        if include_gasket && gap >= 0.3 {
-            if let Some(g_in) = routing::create_ring_gasket(
-                std,
-                rating,
-                dn,
-                fspec,
-                pipe_id,
-                &anchor,
-                v_off - half_l - gap * 0.5,
-                gap,
-                "In",
-                lib_ctx,
-            )? {
-                created.push(g_in);
+        let vspec = find_valve(dn).ok_or_else(|| {
+            invalid_input("dn", tr!(format!("DN{dn} 규격의 밸브 면간거리 데이터가 없습니다."), format!("Valve face-to-face dimension not available for DN{dn}.")))
+        })?;
+        let fspec = find_flange(std, rating, dn).ok_or_else(|| {
+            invalid_input(
+                rating_field,
+                tr!(format!("선택한 밸브 플랜지 규격({std:?} {rating} DN{dn})은 지원되지 않습니다."), format!("Unsupported valve flange spec ({std:?} {rating} DN{dn}).")),
+            )
+        })?;
+        let pspec = find_pipe_default(std, dn).ok_or_else(|| {
+            invalid_input("dn", tr!(format!("DN{dn} 배관 치수 데이터가 없습니다."), format!("Pipe dimension data not available for DN{dn}.")))
+        })?;
+
+        let ftf = match vtype {
+            "ball" => vspec.l_ball,
+            "globe" => vspec.l_globe,
+            "check" => vspec.l_check,
+            "butterfly" => vspec.l_butterfly,
+            _ => vspec.l_gate,
+        };
+        if v_idx == 0 {
+            first_ftf = ftf;
+        }
+        let half_l = ftf / 2.0;
+
+        // 파이프 끝단 면/림을 선택한 경우 밸브 입구 플랜지가 배관 끝단과 맞닿도록 외향 반길이+가스켓간격 자동 오프셋
+        let mut v_off = p.valve_offset.unwrap_or(0.0) + if is_rim { half_l + gap } else { 0.0 };
+        let v_base_name = format!("Valve {} {std_str} {rating} DN{dn}", vtype.to_uppercase());
+        let v_label = if total_picks == 1 {
+            v_base_name.clone()
+        } else {
+            format!("{v_base_name} #{}", v_idx + 1)
+        };
+
+        // 밸브 기준 프레임 1회 해석 (OriginNormal은 기준 평면 미생성, 스케치/모서리 임시 평면은 즉시 숨김)
+        let (a_orig, a_norm) = resolve_anchor_frame(&anchor, &v_label)?;
+        let resolved_anchor = PathAnchor::OriginNormal {
+            origin: a_orig,
+            normal: a_norm,
+        };
+        let pipe_od = pspec.od;
+        let pipe_id = pspec.id();
+
+        // 기존 파이프 원통면을 클릭해 밸브를 삽입하는 경우 밸브+가스켓 폭만큼 안전 클램핑 후 자동 절단(스풀 분할)
+        if p.cut_existing_pipe.unwrap_or(true) {
+            if let Some(ref ci) = cut_pipe_info {
+                let cut_span = ftf + 2.0 * gap;
+                let half_cut = cut_span * 0.5;
+                let raw_center = add3(a_orig, scale3(a_norm, v_off));
+                let seg_len = dist3(ci.seg_start, ci.seg_end);
+                if let Some(delta) = clamp_mid_pipe_cut_delta(
+                    ci.seg_start,
+                    ci.seg_end,
+                    ci.axis_dir,
+                    raw_center,
+                    -half_cut,
+                    half_cut,
+                ) {
+                    if delta.abs() > 0.1 {
+                        v_off += delta;
+                        log::log(
+                            Level::Info,
+                            &tr!(
+                                format!("파이프 끝단·엘보 간섭 방지를 위해 밸브 삽입 위치를 안전 구간으로 {delta:+.1}mm 자동 보정했습니다."),
+                                format!("Clamped valve insertion by {delta:+.1}mm to keep clear of pipe ends/elbows.")
+                            ),
+                        );
+                    }
+                    let clamped_center = add3(a_orig, scale3(a_norm, v_off));
+                    let target_pipe_body = if cut_bodies.contains(&ci.body) {
+                        find_split_pipe_body_containing(&ci.body, clamped_center)
+                            .unwrap_or_else(|| ci.body.clone())
+                    } else {
+                        ci.body.clone()
+                    };
+                    routing::cut_existing_pipe_at_frame(
+                        &target_pipe_body,
+                        clamped_center,
+                        a_norm,
+                        cut_span,
+                        pipe_od + 6.0,
+                        &v_label,
+                    )?;
+                    cut_bodies.insert(ci.body.clone());
+                    any_pipe_cut = true;
+                } else {
+                    log::log(
+                        Level::Warn,
+                        &tr!(
+                            format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 밸브 폭({cut_span:.1}mm)보다 짧아 자동 절단을 건너뜁니다."),
+                            format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than valve span ({cut_span:.1}mm).")
+                        ),
+                    );
+                }
             }
-            if let Some(g_out) = routing::create_ring_gasket(
+        }
+
+        let valve_center = add3(a_orig, scale3(a_norm, v_off));
+        let vpt = |z: f64| add3(valve_center, scale3(a_norm, z));
+
+        let v_pn = format!("VLV-{}-{std_str}-{rating}-DN{dn}", vtype.to_uppercase());
+        let v_desc = format!("{v_base_name} L={ftf:.0}mm ({std_code})");
+        let bolt_spec = fspec.bolt_spec_label();
+        let v_bom = BomOverride {
+            part_number: &v_pn,
+            description: &v_desc,
+            standard: std_code,
+            category: tr!("밸브", "Valve"),
+            bolt_spec: Some(&bolt_spec),
+        };
+
+        let valve_sc_rel = format!("valves/{vtype}.sc");
+        let valve_cfg = format!("{std_str}_{rating}_DN{dn}");
+        let valve_sc_opt = if allow_valve_sc {
+            lib_ctx.insert_or_copy_sc_with_bom(
+                &valve_sc_rel,
+                Some(&valve_cfg),
+                None,
+                &v_label,
+                Some(&v_bom),
+            )?
+        } else {
+            None
+        };
+
+        let valve_body: String = if let Some(item) = valve_sc_opt {
+            lib_ctx.place_at_frame(&item, valve_center, a_norm, stem_angle_deg)?;
+            item.name
+        } else {
+            let comp_id = lib_ctx.begin_parametric_component_with_bom(
+                &v_label,
+                &v_pn,
+                &v_desc,
+                std_code,
+                tr!("밸브", "Valve"),
+                None,
+                Some(&bolt_spec),
+            )?;
+
+            let valve_body: String;
+            if vtype == "butterfly" {
+                let wafer_od = fspec.rf_od.max(pipe_od + 24.0).min(fspec.pcd - fspec.bolt_hole_d - 2.0);
+                create_sketch_on_normal(vpt(-half_l), a_norm, &format!("{v_label} WaferSk"))?;
+                run_cmd(
+                    "sketch.circle.center",
+                    json!({ "center": [0.0, 0.0], "radius": wafer_od / 2.0 }),
+                )?;
+                run_cmd("sketch.finish", json!({}))?;
+                let out = run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": ftf,
+                        "operation": "new",
+                        "body_name": v_label,
+                        "name": format!("{v_label} Body")
+                    }),
+                )?;
+                valve_body = out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&v_label)
+                    .to_string();
+            } else {
+                let tf = fspec.tf.min(ftf * 0.25).max(8.0);
+                let body_len = (ftf - 2.0 * tf).max(10.0);
+
+                create_sketch_on_normal(vpt(-half_l), a_norm, &format!("{v_label} Flg1Sk"))?;
+                run_cmd(
+                    "sketch.circle.center",
+                    json!({ "center": [0.0, 0.0], "radius": fspec.od / 2.0 }),
+                )?;
+                run_cmd("sketch.finish", json!({}))?;
+                let out = run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": tf,
+                        "operation": "new",
+                        "body_name": v_label,
+                        "name": format!("{v_label} FlangeIn")
+                    }),
+                )?;
+                valve_body = out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&v_label)
+                    .to_string();
+
+                create_sketch_on_normal(vpt(half_l - tf), a_norm, &format!("{v_label} Flg2Sk"))?;
+                run_cmd(
+                    "sketch.circle.center",
+                    json!({ "center": [0.0, 0.0], "radius": fspec.od / 2.0 }),
+                )?;
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": tf,
+                        "operation": "join",
+                        "targets": [valve_body],
+                        "name": format!("{v_label} FlangeOut")
+                    }),
+                )?;
+
+                let neck_od = (pipe_od * 1.18).min(fspec.rf_od.max(pipe_od + 12.0));
+                let bulge_od = (pipe_od * 1.48).min(fspec.pcd - fspec.bolt_hole_d - 4.0).max(neck_od + 4.0);
+
+                if vtype == "globe" || vtype == "ball" {
+                    let half_b = body_len / 2.0 + 0.5;
+                    let deg_up = (((bulge_od - neck_od) / 2.0) / half_b).atan().to_degrees();
+                    create_sketch_on_normal(vpt(-half_b), a_norm, &format!("{v_label} Body1Sk"))?;
+                    run_cmd(
+                        "sketch.circle.center",
+                        json!({ "center": [0.0, 0.0], "radius": neck_od / 2.0 }),
+                    )?;
+                    run_cmd("sketch.finish", json!({}))?;
+                    run_cmd(
+                        "solid.extrude",
+                        json!({
+                            "distance": half_b,
+                            "taper": format!("{deg_up:.4} deg"),
+                            "operation": "join",
+                            "targets": [valve_body],
+                            "name": format!("{v_label} BodyHalf1")
+                        }),
+                    )?;
+                    let deg_dn = (((neck_od - bulge_od) / 2.0) / half_b).atan().to_degrees();
+                    create_sketch_on_normal(vpt(0.0), a_norm, &format!("{v_label} Body2Sk"))?;
+                    run_cmd(
+                        "sketch.circle.center",
+                        json!({ "center": [0.0, 0.0], "radius": bulge_od / 2.0 }),
+                    )?;
+                    run_cmd("sketch.finish", json!({}))?;
+                    run_cmd(
+                        "solid.extrude",
+                        json!({
+                            "distance": half_b,
+                            "taper": format!("{deg_dn:.4} deg"),
+                            "operation": "join",
+                            "targets": [valve_body],
+                            "name": format!("{v_label} BodyHalf2")
+                        }),
+                    )?;
+                } else {
+                    create_sketch_on_normal(
+                        vpt(-body_len / 2.0 - 0.5),
+                        a_norm,
+                        &format!("{v_label} BodyCylSk"),
+                    )?;
+                    run_cmd(
+                        "sketch.circle.center",
+                        json!({ "center": [0.0, 0.0], "radius": neck_od / 2.0 }),
+                    )?;
+                    run_cmd("sketch.finish", json!({}))?;
+                    run_cmd(
+                        "solid.extrude",
+                        json!({
+                            "distance": body_len + 1.0,
+                            "operation": "join",
+                            "targets": [valve_body],
+                            "name": format!("{v_label} BodyMain")
+                        }),
+                    )?;
+                    let collar_l = (body_len * 0.45).clamp(12.0, 120.0);
+                    create_sketch_on_normal(
+                        vpt(-collar_l / 2.0),
+                        a_norm,
+                        &format!("{v_label} CollarSk"),
+                    )?;
+                    run_cmd(
+                        "sketch.circle.center",
+                        json!({ "center": [0.0, 0.0], "radius": bulge_od / 2.0 }),
+                    )?;
+                    run_cmd("sketch.finish", json!({}))?;
+                    run_cmd(
+                        "solid.extrude",
+                        json!({
+                            "distance": collar_l,
+                            "operation": "join",
+                            "targets": [valve_body],
+                            "name": format!("{v_label} BodyCollar")
+                        }),
+                    )?;
+                }
+
+                let r_pcd = fspec.pcd / 2.0;
+                let n = fspec.bolt_qty as usize;
+                create_sketch_on_normal(vpt(-half_l - 2.0), a_norm, &format!("{v_label} HolesSk"))?;
+                for i in 0..n {
+                    let angle = std::f64::consts::PI / (n as f64)
+                        + (i as f64) * (2.0 * std::f64::consts::PI / (n as f64));
+                    run_cmd(
+                        "sketch.circle.center",
+                        json!({
+                            "center": [r_pcd * angle.cos(), r_pcd * angle.sin()],
+                            "radius": fspec.bolt_hole_d / 2.0
+                        }),
+                    )?;
+                }
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": ftf + 4.0,
+                        "operation": "cut",
+                        "targets": [valve_body],
+                        "name": format!("{v_label} BoltHoles")
+                    }),
+                )?;
+            }
+
+            if pipe_id > 0.1 {
+                create_sketch_on_normal(vpt(-half_l - 2.0), a_norm, &format!("{v_label} BoreSk"))?;
+                run_cmd(
+                    "sketch.circle.center",
+                    json!({ "center": [0.0, 0.0], "radius": pipe_id / 2.0 }),
+                )?;
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": ftf + 4.0,
+                        "operation": "cut",
+                        "targets": [valve_body],
+                        "name": format!("{v_label} Bore")
+                    }),
+                )?;
+            }
+
+            routing::add_valve_operator(
+                vtype,
+                valve_center,
+                a_norm,
+                stem_angle_deg,
+                pipe_od,
+                fspec.od,
+                ftf,
+                &valve_body,
+                &v_label,
+            )?;
+
+            lib_ctx.apply_material_to_body(&valve_body)?;
+            lib_ctx.finish_parametric_component(comp_id);
+            valve_body
+        };
+
+        created.push(valve_body);
+
+        if p.include_mating_flanges.unwrap_or(true) {
+            let default_ft = if fspec.y_so.is_some() && fspec.bore_so.is_some() {
+                "so"
+            } else if fspec.y_wn.is_some() && fspec.bore_wn.is_some() {
+                "wn"
+            } else {
+                "bl"
+            };
+            let f_in = attach_flange_on_path_end(
                 std,
-                rating,
                 dn,
-                fspec,
+                p,
+                default_ft,
+                "rf",
+                &resolved_anchor,
+                -1.0,
+                v_off - half_l - gap,
                 pipe_id,
-                &anchor,
-                v_off + half_l + gap * 0.5,
-                gap,
-                "Out",
+                None,
+                &format!("{v_label} MatingFlangeIn"),
                 lib_ctx,
-            )? {
-                created.push(g_out);
+            )?;
+            let f_out = attach_flange_on_path_end(
+                std,
+                dn,
+                p,
+                default_ft,
+                "rf",
+                &resolved_anchor,
+                1.0,
+                v_off + half_l + gap,
+                pipe_id,
+                None,
+                &format!("{v_label} MatingFlangeOut"),
+                lib_ctx,
+            )?;
+            created.push(f_in);
+            created.push(f_out);
+
+            if include_gasket && gap >= 0.3 {
+                let g_in_tag = if total_picks == 1 { "In".to_string() } else { format!("In{}", v_idx + 1) };
+                let g_out_tag = if total_picks == 1 { "Out".to_string() } else { format!("Out{}", v_idx + 1) };
+                if let Some(g_in) = routing::create_ring_gasket(
+                    std,
+                    rating,
+                    dn,
+                    fspec,
+                    pipe_id,
+                    &resolved_anchor,
+                    v_off - half_l - gap * 0.5,
+                    gap,
+                    &g_in_tag,
+                    lib_ctx,
+                )? {
+                    created.push(g_in);
+                }
+                if let Some(g_out) = routing::create_ring_gasket(
+                    std,
+                    rating,
+                    dn,
+                    fspec,
+                    pipe_id,
+                    &resolved_anchor,
+                    v_off + half_l + gap * 0.5,
+                    gap,
+                    &g_out_tag,
+                    lib_ctx,
+                )? {
+                    created.push(g_out);
+                }
             }
         }
     }
 
+    let primary_dn = resolved_dns.first().copied().unwrap_or(fallback_dn);
     log::log(
         Level::Info,
-        &tr!(format!("밸브 삽입 완료: {v_label} (mode={mode_tag}, dn=DN{dn}, L={ftf}mm, pipe_cut={pipe_cut_done}, bodies={created:?})"), format!("Inserted valve: {v_label} (mode={mode_tag}, dn=DN{dn}, L={ftf}mm, pipe_cut={pipe_cut_done}, bodies={created:?})")),
+        &tr!(
+            format!("밸브 일괄 삽입 완료: {total_picks}개 (mode={primary_mode_tag}, dns={resolved_dns:?}, pipe_cut={any_pipe_cut}, bodies={created:?})"),
+            format!("Inserted {total_picks} valve(s) (mode={primary_mode_tag}, dns={resolved_dns:?}, pipe_cut={any_pipe_cut}, bodies={created:?})")
+        ),
     );
     Ok(json!({
         "status": "ok",
         "entry": "insert-valve",
-        "mode": mode_tag,
-        "dn": dn,
-        "pipe_cut": pipe_cut_done,
+        "mode": primary_mode_tag,
+        "dn": primary_dn,
+        "detected_dns": resolved_dns,
+        "valves_inserted": total_picks,
+        "pipe_cut": any_pipe_cut,
         "include_gasket": include_gasket,
         "material": lib_ctx.material_name(),
         "valve_type": vtype,
-        "face_to_face_mm": ftf,
+        "face_to_face_mm": first_ftf,
         "bodies": created
     })
     .to_string())

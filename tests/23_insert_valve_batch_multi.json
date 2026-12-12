@@ -1,0 +1,34 @@
+{
+  "entry": "insert-valve",
+  "description": "Batch-insert 2 valves in one call by multi-selecting both planar end faces of ExistingPipe",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 2, "point": [0.0, 23.0, -16.0]},
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "valve_type": "ball",
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "include_mating_flanges": true,
+    "gasket_gap": 2.0,
+    "material": "cast_iron",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "pipe_end",
+        "dn": 50,
+        "detected_dns": [50, 50],
+        "valves_inserted": 2,
+        "valve_type": "ball"
+      }
+    },
+    "model": {
+      "body_count": 7
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅·피팅·밸브·구조용 형강 플러그인**입니다.
 
-- **최신 버전:** `v0.4.0`
+- **최신 버전:** `v0.5.0`
 - **지원 호스트:** SolidCraft `0.61.0` 이상 (`craft:plugin@0.2.0`)
 - **자동 업데이트:** SolidCraft `Preferences > Plugins`에서 새 릴리스 자동 감지 지원 (`updates.github: nihaou/ks-asme-piping`)
 
@@ -12,13 +12,14 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
 
 - **5분할 SolidWorks Routing 스타일 리본 메뉴 구성**
   1. **배관 라우팅 (`route-pipe`)**: 스케치 선분 및 **3D 바디 모서리(비평면 3D 모서리 체인 포함)**를 따라 KS(SPP/SPPS) · ASME(B36.10) 배관, 분기(T), 리듀서, 끝단 플랜지를 자동 라우팅 및 `Piping_Library` 컴포넌트로 분리 생성합니다.
-  2. **경로 플랜지 부착 (`attach-flange`)**: **기존 파이프 끝단 면(`face`)·원형 모서리(`edge`) 다중 선택**, **파이프 원통 외벽(`face`)**, 3D 모서리 및 스케치 선분에 KS B 1503 · ASME B16.5 플랜지를 외경 기반 **DN 자동 감지** 및 실물 **PTFE/EPDM 가스켓 링**과 함께 동축 부착합니다.
-  3. **밸브 삽입 (`insert-valve`)**: **이미 생성된 파이프 원통 외벽(`face`)**, 끝단 면/모서리, 3D 모서리, 스케치 선분에 게이트·글로브(보닛+핸드휠), 볼·버터플라이(스템+레버), 체크(점검 커버) 밸브를 회전 방향(`stem_angle_deg`)까지 지정해 삽입하며, **기존 파이프 자동 절단(스풀 분할)** 및 양쪽 가스켓 링 생성을 지원합니다.
-  4. **파이프 끝단 이어 붙이기 (`extend-pipe`)**: 스케치 없이 기존 파이프 끝단 면/원형 모서리만 클릭해 **직관 연장 · 90°/45° 엘보(방향각 회전) · 동심 리듀서 · 엔드 캡**을 연속 조립하고 새 끝단에 플랜지까지 자동 부착합니다.
+  2. **파이프·경로 플랜지 부착 (`attach-flange`)**: **기존 파이프 끝단 면(`face`)·원형 모서리(`edge`) 다중 선택**, **파이프 원통 외벽(`face`) 중간 클릭 삽입 + 끝단·엘보 간섭 방지 안전 절단(맞댐 쌍 플랜지 자동 배치)**, 3D 모서리 및 스케치 선분에 KS B 1503 · ASME B16.5 플랜지를 외경 기반 **DN 자동 감지** 및 실물 **PTFE/EPDM 가스켓 링**과 함께 동축 부착합니다.
+  3. **밸브 삽입 (`insert-valve`)**: **다중 파이프 원통 외벽(`face`) 일괄 선택**, 끝단 면/모서리, 3D 모서리, 스케치 선분에 게이트·글로브(보닛+핸드휠), 볼·버터플라이(스템+레버), 체크(점검 커버) 밸브를 회전 방향(`stem_angle_deg`)까지 지정해 삽입하며, **끝단·엘보 간섭 방지 안전 클램핑 + 자동 스풀 절단** 및 양쪽 가스켓 링 생성을 지원합니다.
+  4. **파이프 연장·외벽 분기 (`extend-pipe`)**: 스케치 없이 기존 파이프 끝단 면/원형 모서리를 클릭해 **직관 연장 · 90°/45° 엘보(방향각 회전) · 동심 리듀서 · 엔드 캡**을 연속 조립하고, **기존 파이프 원통 외벽을 클릭하면 90° 외벽 분기 지관(`branch_tap`, 동경/이경 + 본관 새들 절삭·유로 관통)**까지 바로 뽑아 새 끝단에 플랜지까지 자동 부착합니다.
   5. **원점 단품 & 경로 형강 생성 (`make`)**: 배관 피팅·플랜지·밸브 단품 및 KS 구조용 형강(H형강, ㄷ형강, ㄱ형강, IPE, 정사각관)을 원점 또는 **선택한 스케치 직선·3D 모서리 경로를 따라 일괄 생성**합니다.
-- **물리 재질(PBR) · 도면 BOM(`assembly.bom`) 자동 합산 · 인터랙티브 BOM 패널 (`v0.4.0`)**
+- **물리 재질(PBR) · 도면 BOM(`assembly.bom`) 자동 합산 · 인터랙티브 BOM 패널 (`v0.5.0`)**
+  - **`.sc` 라이브러리 절대 행렬 배치(`occurrence.move`) & 조작부 포함 밸브 `.sc`**: 미리보기와 실제 적용이 0.00 mm 오차로 100% 일치하며 뷰포트에 불필요한 주황색 기준 평면을 남기지 않습니다. 지정 재질(`SUS304`, `Copper`, `PVC` 등) 선택 시 PBR 외관과 BOM 물리 밀도가 일관되게 반영됩니다.
   - **물리 재질 & PBR 외관 프리셋 8종 (+ 가스켓 PTFE/EPDM)**: 탄소강(SPP/A106), SUS304, SUS316, 아연도금강관(SPP-G), 동관(Copper), PVC/UPVC, 덕타일 주철, 구조용 강재(SS275/SS400).
-  - **도면 Parts List 동일 규격 자동 수량 합산**: 플랜지(`FLG-...`), 밸브(`VLV-...`), 가스켓(`GSK-...`), 엘보·리듀서·캡에 표준 규격 `part_number`와 볼트 사양(`bolt_spec`)을 기록해 동일 규격 부품이 도면 부품표에서 `수량 2, 4...`로 자동 합산됩니다.
+  - **실시간 BOM & 도면 Parts List 동일 규격 자동 수량 합산**: 위치 태그(`[End]`, `[MidPipe] A/B`, `MatingFlangeIn/Out`)와 X/Y/Z 축 방향에 관계없이 동일 규격 플랜지(`FLG-...`), 밸브(`VLV-...`), 가스켓(`GSK-...`)을 1줄로 자동 합산하고 볼트 사양(`bolt_spec`)을 기록합니다.
   - **실시간 BOM 도킹 패널 (`piping-bom`)**: 구분(배관·피팅·플랜지·가스켓·밸브·형강), 재질, 외형 치수, 중량을 실시간 집계하며 행 클릭 시 `select.set`으로 3D 뷰포트에서 해당 부재를 즉시 강조 선택합니다.
 - **패밀리 테이블 `.sc` 라이브러리 지원 (`tools/generate_piping_library.py`)**
   - `piping-lib/`에 KS/ASME 규격별 `.sc` 패밀리 테이블을 미리 생성해 `component.insert_design`(`reuse: true`)으로 타임라인과 트리를 깔끔하게 유지할 수 있습니다.
@@ -43,7 +44,7 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
 3. 권한 확인 창에서 **`file` 명령 그룹**을 승인하고(외부 `.sc` 패밀리 라이브러리를 사용할 경우 `piping-lib` 폴더 경로 선택), **Install**을 클릭합니다.
 
 ### 방법 2: Releases에서 ZIP 다운로드 후 설치
-1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.4.0.zip`을 다운로드합니다.
+1. [Releases](https://github.com/nihaou/ks-asme-piping/releases/latest)에서 `ks-asme-piping-0.5.0.zip`을 다운로드합니다.
 2. SolidCraft에서 **Preferences > Plugins > Install plugin…** 으로 ZIP 파일을 선택해 설치합니다.
 
 ---
@@ -64,7 +65,7 @@ SolidWorks Routing 스타일의 **SolidCraft용 KS·ASME 표준 배관 라우팅
   ```powershell
   cargo test --lib
   cargo clippy --target wasm32-unknown-unknown -- -D warnings
-  solidcraft-cli plugin check ks-asme-piping-0.4.0.zip --json
+  solidcraft-cli plugin check ks-asme-piping-0.5.0.zip --json
   solidcraft-cli plugin test . --json --require-cases
   ```
 

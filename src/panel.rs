@@ -203,6 +203,7 @@ pub fn classify_body_name(name: &str) -> PartKind {
     } else if low.contains("elbow")
         || low.contains("reducer")
         || low.contains("cap")
+        || low.contains("branchtap")
         || low == "tee"
         || low.starts_with("tee ")
         || low.contains(" tee")
@@ -238,10 +239,65 @@ pub struct BomRow {
 }
 
 pub fn normalize_bom_name(name: &str) -> String {
-    if let Some(idx) = name.rfind(" (Piping_Library:") {
-        return name[..idx].trim_end().to_string();
+    let mut s = name.trim().to_string();
+    // 1) `(Piping_Library:...)` 인스턴스 경로 꼬리 제거
+    if let Some(idx) = s.rfind(" (Piping_Library:") {
+        s = s[..idx].trim_end().to_string();
     }
-    name.trim().to_string()
+    // 2) `Valve ... MatingFlangeIn` / `MatingFlangeOut` → 동일 규격 상대 플랜지로 통일
+    if let Some(m_idx) = s.find(" MatingFlange") {
+        let prefix = s[..m_idx].trim();
+        // `Valve GATE KS 10K DN50 #2` -> `KS 10K DN50` 추출
+        let tokens: Vec<&str> = prefix
+            .split_whitespace()
+            .filter(|t| !t.starts_with('#'))
+            .collect();
+        if tokens.len() >= 5 && tokens[0].eq_ignore_ascii_case("valve") {
+            return format!("Flange {} (Mating)", tokens[2..].join(" "));
+        }
+        return format!("{prefix} MatingFlange");
+    }
+    // 3) `[End]`, `[MidPipe]`, `[In]`, `[Ext1]`, `[Sketch "..."]` 등 위치 태그 제거
+    while let Some(open) = s.find('[') {
+        if let Some(rel_close) = s[open..].find(']') {
+            let before = s[..open].trim_end();
+            let after = s[open + rel_close + 1..].trim_start();
+            // 맞댐쌍 꼬리표 `A` / `B` 만 단독으로 남았을 경우 함께 제거
+            let after_clean = match after {
+                "A" | "B" => "",
+                other => other,
+            };
+            s = if after_clean.is_empty() {
+                before.to_string()
+            } else {
+                format!("{before} {after_clean}")
+            };
+        } else {
+            break;
+        }
+    }
+    // 4) 다중 배치 번호 꼬리(` #1`, ` #2`) 제거
+    if let Some(hash_idx) = s.rfind(" #") {
+        if s[hash_idx + 2..].chars().all(|c| c.is_ascii_digit()) && !s[hash_idx + 2..].is_empty() {
+            s = s[..hash_idx].trim_end().to_string();
+        }
+    }
+    s.trim().to_string()
+}
+
+/// X/Y/Z 축 방향이 달라도 동일 형상 부품이 한 줄로 합산되도록 치수 3축을 오름차순 정렬해 키로 사용합니다.
+fn canonical_dims_key(dims: &str) -> String {
+    let parts: Vec<f64> = dims
+        .split('x')
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .collect();
+    if parts.len() == 3 {
+        let mut sorted = parts;
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        format!("{:.1} x {:.1} x {:.1}", sorted[0], sorted[1], sorted[2])
+    } else {
+        dims.trim().to_string()
+    }
 }
 
 pub fn aggregate_bom_rows(items: &[BodyMetric]) -> Vec<BomRow> {
@@ -254,13 +310,14 @@ pub fn aggregate_bom_rows(items: &[BodyMetric]) -> Vec<BomRow> {
         } else {
             b.material.trim().to_string()
         };
-        let key = (kind.clone(), norm_name.clone(), mat.clone(), b.dims.clone());
+        let norm_dims = canonical_dims_key(&b.dims);
+        let key = (kind.clone(), norm_name.clone(), mat.clone(), norm_dims.clone());
         let entry = grouped.entry(key).or_insert_with(|| BomRow {
             kind,
             name: norm_name,
             material: mat,
             qty: 0,
-            dims: b.dims.clone(),
+            dims: norm_dims,
             mass_kg: 0.0,
             volume_cm3: 0.0,
             raw_body_names: Vec::new(),
@@ -281,10 +338,13 @@ fn format_bbox_dims(body_measure: &Value) -> String {
         let max = bbox.get("max").and_then(|v| v.as_array());
         if let (Some(mn), Some(mx)) = (min, max) {
             if mn.len() >= 3 && mx.len() >= 3 {
-                let dx = (mx[0].as_f64().unwrap_or(0.0) - mn[0].as_f64().unwrap_or(0.0)).abs();
-                let dy = (mx[1].as_f64().unwrap_or(0.0) - mn[1].as_f64().unwrap_or(0.0)).abs();
-                let dz = (mx[2].as_f64().unwrap_or(0.0) - mn[2].as_f64().unwrap_or(0.0)).abs();
-                return format!("{dx:.1} x {dy:.1} x {dz:.1}");
+                let mut dims = [
+                    (mx[0].as_f64().unwrap_or(0.0) - mn[0].as_f64().unwrap_or(0.0)).abs(),
+                    (mx[1].as_f64().unwrap_or(0.0) - mn[1].as_f64().unwrap_or(0.0)).abs(),
+                    (mx[2].as_f64().unwrap_or(0.0) - mn[2].as_f64().unwrap_or(0.0)).abs(),
+                ];
+                dims.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                return format!("{:.1} x {:.1} x {:.1}", dims[0], dims[1], dims[2]);
             }
         }
     }
@@ -472,6 +532,7 @@ mod tests {
         assert_eq!(classify_body_name("Flange_KS_10K_SO_RF"), PartKind::Flange);
         assert_eq!(classify_body_name("Elbow90 LR KS DN50"), PartKind::Fitting);
         assert_eq!(classify_body_name("Reducer KS DN80xDN50"), PartKind::Fitting);
+        assert_eq!(classify_body_name("BranchTap KS DN50xDN25 SCHSPP L250 [Ext1]"), PartKind::Fitting);
         assert_eq!(classify_body_name("Valve GATE KS 10K DN50"), PartKind::Valve);
         assert_eq!(classify_body_name("H-200x200x8x12 L1000"), PartKind::Steel);
         assert_eq!(classify_body_name("Steel_hbeam"), PartKind::Steel);
@@ -481,32 +542,79 @@ mod tests {
     fn aggregate_bom_groups_identical_parts() {
         let items = vec![
             BodyMetric {
-                name: "Flange_KS_10K_SO_RF (Piping_Library:1/ks_10k_so_rf:2)".into(),
+                name: "Flange KS 10K DN50 SO-RF [MidPipe] A".into(),
                 material: "SUS304".into(),
-                dims: "210.0 x 210.0 x 18.5".into(),
-                mass_kg: 2.869,
-                volume_cm3: 365.4,
+                dims: "16.0 x 155.0 x 155.0".into(),
+                mass_kg: 1.70,
+                volume_cm3: 215.0,
             },
             BodyMetric {
-                name: "Flange_KS_10K_SO_RF (Piping_Library:1/ks_10k_so_rf:2)".into(),
+                name: "Flange KS 10K DN50 SO-RF [MidPipe] B".into(),
                 material: "SUS304".into(),
-                dims: "210.0 x 210.0 x 18.5".into(),
-                mass_kg: 2.869,
-                volume_cm3: 365.4,
+                dims: "155.0 x 16.0 x 155.0".into(),
+                mass_kg: 1.70,
+                volume_cm3: 215.0,
             },
             BodyMetric {
-                name: "H-200x200x8x12 L1000".into(),
-                material: "Structural Steel (SS275/SS400)".into(),
-                dims: "200.0 x 200.0 x 1000.0".into(),
-                mass_kg: 49.9,
-                volume_cm3: 6356.7,
+                name: "Flange KS 10K DN50 SO-RF [End]".into(),
+                material: "SUS304".into(),
+                dims: "155.0 x 155.0 x 16.0".into(),
+                mass_kg: 1.70,
+                volume_cm3: 215.0,
+            },
+            BodyMetric {
+                name: "Valve GATE KS 10K DN50 MatingFlangeIn".into(),
+                material: "Carbon Steel (SPP/A106)".into(),
+                dims: "16.0 x 155.0 x 155.0".into(),
+                mass_kg: 1.70,
+                volume_cm3: 215.0,
+            },
+            BodyMetric {
+                name: "Valve GATE KS 10K DN50 MatingFlangeOut".into(),
+                material: "Carbon Steel (SPP/A106)".into(),
+                dims: "155.0 x 16.0 x 155.0".into(),
+                mass_kg: 1.70,
+                volume_cm3: 215.0,
+            },
+            BodyMetric {
+                name: "Gasket KS 10K DN50 [In]".into(),
+                material: "PTFE / EPDM Gasket".into(),
+                dims: "2.0 x 96.0 x 96.0".into(),
+                mass_kg: 0.02,
+                volume_cm3: 9.5,
+            },
+            BodyMetric {
+                name: "Gasket KS 10K DN50 [Out]".into(),
+                material: "PTFE / EPDM Gasket".into(),
+                dims: "96.0 x 2.0 x 96.0".into(),
+                mass_kg: 0.02,
+                volume_cm3: 9.5,
+            },
+            BodyMetric {
+                name: "Valve GATE KS 10K DN50 #1".into(),
+                material: "Ductile Cast Iron".into(),
+                dims: "178.0 x 155.0 x 237.5".into(),
+                mass_kg: 11.2,
+                volume_cm3: 1550.0,
+            },
+            BodyMetric {
+                name: "Valve GATE KS 10K DN50 #2".into(),
+                material: "Ductile Cast Iron".into(),
+                dims: "155.0 x 178.0 x 237.5".into(),
+                mass_kg: 11.2,
+                volume_cm3: 1550.0,
             },
         ];
         let rows = aggregate_bom_rows(&items);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].name, "Flange KS 10K DN50 (Mating)");
         assert_eq!(rows[0].qty, 2);
-        assert_eq!(rows[0].material, "SUS304");
-        assert!((rows[0].mass_kg - 5.738).abs() < 1e-6);
-        assert_eq!(rows[1].qty, 1);
+        assert_eq!(rows[1].name, "Flange KS 10K DN50 SO-RF");
+        assert_eq!(rows[1].qty, 3);
+        assert_eq!(rows[1].dims, "16.0 x 155.0 x 155.0");
+        assert_eq!(rows[2].name, "Gasket KS 10K DN50");
+        assert_eq!(rows[2].qty, 2);
+        assert_eq!(rows[3].name, "Valve GATE KS 10K DN50");
+        assert_eq!(rows[3].qty, 2);
     }
 }
