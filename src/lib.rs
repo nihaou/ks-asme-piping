@@ -72,9 +72,9 @@ pub(crate) struct UnifiedParams {
     #[serde(default)]
     pub(crate) path_selection: Option<Vec<Value>>,
     #[serde(default)]
-    auto_elbow: Option<bool>,
+    pub(crate) auto_elbow: Option<bool>,
     #[serde(default)]
-    pipe_elbow_radius: Option<String>,
+    pub(crate) pipe_elbow_radius: Option<String>,
     #[serde(default)]
     elbow_apply_mode: Option<String>,
     #[serde(default)]
@@ -92,7 +92,7 @@ pub(crate) struct UnifiedParams {
     #[serde(default)]
     corner_6_elbow: Option<String>,
     #[serde(default)]
-    custom_elbow_radius: Option<f64>,
+    pub(crate) custom_elbow_radius: Option<f64>,
     #[serde(default)]
     corner_1_radius: Option<f64>,
     #[serde(default)]
@@ -175,6 +175,8 @@ pub(crate) struct UnifiedParams {
     pub(crate) extend_type: Option<String>,
     #[serde(default)]
     pub(crate) straight_length: Option<f64>,
+    #[serde(default)]
+    pub(crate) tee_branch_length: Option<f64>,
     #[serde(default)]
     pub(crate) bend_angle_deg: Option<f64>,
     #[serde(default)]
@@ -702,12 +704,12 @@ fn resolve_corner_radii(
     dn: u16,
     corner_count: usize,
 ) -> Vec<Option<f64>> {
-    let fspec = match find_fitting(dn) {
-        Some(f) => f,
-        None => return vec![None; corner_count],
-    };
-    let lr = fspec.lr_radius;
-    let sr = fspec.sr_radius.unwrap_or(fspec.lr_radius);
+    let lr = find_fitting(dn)
+        .map(|f| f.lr_radius)
+        .unwrap_or((dn as f64 * 1.5).max(15.0));
+    let sr = find_fitting(dn)
+        .and_then(|f| f.sr_radius)
+        .unwrap_or((dn as f64).max(12.0));
     let fallback_custom_r = p.custom_elbow_radius.unwrap_or(lr).max(1.0);
     let apply_mode = p.elbow_apply_mode.as_deref().unwrap_or("uniform");
 
@@ -752,9 +754,102 @@ fn resolve_corner_radii(
             .collect()
     } else {
         let r_mode = p.pipe_elbow_radius.as_deref().unwrap_or("lr");
-        let r = if r_mode == "sr" { sr } else { lr };
+        let r = match r_mode {
+            "sr" => sr,
+            "custom" => fallback_custom_r,
+            _ => lr,
+        };
         vec![Some(r); corner_count]
     }
+}
+
+/// 본관 경로(`main_path`)와 분기(T) 경로(`b_path`)의 3D 교차 접합점 `(center, run_dir, branch_dir)`을
+/// 기준 평면 없이 순수 해석 기하로 탐색합니다.
+fn find_tee_junction_frame(
+    main_path: &ResolvedPath,
+    b_path: &ResolvedPath,
+    main_od: f64,
+) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+    let mut main_segs: Vec<([f64; 3], [f64; 3], [f64; 3])> = Vec::new();
+    match main_path {
+        ResolvedPath::Edges { edges, .. } => {
+            for e in edges {
+                if let (Some(s), Some(t)) = (e.start, e.end) {
+                    if let Some(d) = path::norm3(sub3(t, s)) {
+                        main_segs.push((s, t, d));
+                    }
+                }
+            }
+        }
+        ResolvedPath::Sketch { sketch, curves } => {
+            for c in curves {
+                let a0 = PathAnchor::SketchCurve {
+                    sketch: sketch.clone(),
+                    curve: c.clone(),
+                    t: 0.0,
+                };
+                let a1 = PathAnchor::SketchCurve {
+                    sketch: sketch.clone(),
+                    curve: c.clone(),
+                    t: 1.0,
+                };
+                if let (Ok((p0, _)), Ok((p1, _))) = (
+                    resolve_anchor_frame(&a0, "TeeMain0"),
+                    resolve_anchor_frame(&a1, "TeeMain1"),
+                ) {
+                    if let Some(d) = path::norm3(sub3(p1, p0)) {
+                        main_segs.push((p0, p1, d));
+                    }
+                }
+            }
+        }
+    }
+    if main_segs.is_empty() {
+        return None;
+    }
+
+    let mut branch_ends: Vec<([f64; 3], [f64; 3])> = Vec::new();
+    let (bs_a, bs_in) = b_path.start_anchor();
+    if let Ok((pt, n)) = resolve_anchor_frame(&bs_a, "TeeBrStart") {
+        branch_ends.push((pt, scale3(n, bs_in)));
+    }
+    let (be_a, be_in) = b_path.end_anchor();
+    if let Ok((pt, n)) = resolve_anchor_frame(&be_a, "TeeBrEnd") {
+        branch_ends.push((pt, scale3(n, be_in)));
+    }
+
+    struct TeeJunc {
+        dist: f64,
+        center: [f64; 3],
+        run_dir: [f64; 3],
+        branch_dir: [f64; 3],
+    }
+    let max_tol = (main_od * 0.65).max(12.0);
+    let mut best: Option<TeeJunc> = None;
+    for (bpt, bdir) in branch_ends {
+        for &(s, t, rdir) in &main_segs {
+            let slen = dist3(s, t);
+            if slen < 1.0 {
+                continue;
+            }
+            let u = dot3(sub3(bpt, s), rdir).clamp(0.0, slen);
+            let proj = add3(s, scale3(rdir, u));
+            let d = dist3(bpt, proj);
+            // 거의 수직인 T 교차만 인정 (동일 축 직선 연장은 제외)
+            if d <= max_tol
+                && dot3(rdir, bdir).abs() < 0.35
+                && best.as_ref().map(|b| d < b.dist).unwrap_or(true)
+            {
+                best = Some(TeeJunc {
+                    dist: d,
+                    center: proj,
+                    run_dir: rdir,
+                    branch_dir: bdir,
+                });
+            }
+        }
+    }
+    best.map(|b| (b.center, b.run_dir, b.branch_dir))
 }
 
 fn parse_line_num(id: &str) -> Option<u32> {
@@ -1435,6 +1530,7 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
 
             // 0) 스케치 경로인 경우 루트 컴포넌트 활성 상태에서 선분 정렬 및 엘보우 필렛(sketch.fillet) 선행 처리
             let mut elbow_applied_count = 0usize;
+            let mut applied_elbow_radius_mm: Option<f64> = None;
             let close_loop: bool;
             let mut edge_corner_radii: Vec<Option<f64>> = Vec::new();
             let main_path = match raw_main {
@@ -1449,6 +1545,7 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                     let final_curves = if p.auto_elbow.unwrap_or(false) && ordered_raw.len() >= 2 {
                         let radii = resolve_corner_radii(p, dn, corner_total);
                         elbow_applied_count = radii.iter().filter(|r| r.is_some()).count();
+                        applied_elbow_radius_mm = radii.iter().flatten().copied().next();
                         apply_elbow_fillets_per_corner(&sketch, &ordered_raw, &radii, close_loop)
                     } else {
                         ordered_raw
@@ -1467,6 +1564,7 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                             edges.len().saturating_sub(1)
                         };
                         edge_corner_radii = resolve_corner_radii(p, dn, corner_total);
+                        applied_elbow_radius_mm = edge_corner_radii.iter().flatten().copied().next();
                     }
                     ResolvedPath::Edges { body, edges }
                 }
@@ -1652,34 +1750,94 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                     .to_string()
             };
 
-            // 2) T 분기관 외경(OD) 결합 (내경 절삭 전에 먼저 결합해야 T 교차부 내부가 막히지 않음)
+            // 2) T 분기관 외경(OD) 결합 + KS/ASME 단조 티 피팅 교차부 칼라 형성
+            //    (내경 절삭 전에 먼저 결합해야 T 교차부 내부 유로가 막히지 않으며,
+            //     3D 가이드 바디 모서리인 경우 solid.pipe(new) + solid.combine(join)으로 가이드 바디 오염 방지)
             let mut tee_joined = false;
             if let Some((ref b_path, b_dn, b_spec)) = branch_info {
-                run_cmd(
+                let br_tmp = format!("{actual_body} TeeBranchTmp");
+                let br_out = run_cmd(
                     "solid.pipe",
                     b_path.solid_pipe_args(
                         b_spec.od,
-                        "join",
-                        Some(&[actual_body.as_str()]),
-                        &format!("{actual_body} TeeBranch DN{b_dn} Outer"),
+                        "new",
                         None,
+                        &format!("{actual_body} TeeBranch DN{b_dn} Outer"),
+                        Some(&br_tmp),
                     ),
                 )?;
+                let actual_br = br_out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&br_tmp)
+                    .to_string();
+                run_cmd(
+                    "solid.combine",
+                    json!({
+                        "operation": "join",
+                        "target": actual_body,
+                        "tools": [actual_br],
+                        "name": format!("{actual_body} TeeBranchJoin")
+                    }),
+                )?;
+                // T 교차부에 KS B 1522 / ASME B16.9 규격 단조 티 보강 칼라 추가 (0 기준 평면)
+                if let Some((j_center, j_run, j_branch)) =
+                    find_tee_junction_frame(&main_path, b_path, spec.od)
+                {
+                    let c_run = find_fitting(dn)
+                        .map(|f| f.tee_c)
+                        .unwrap_or((spec.od * 1.05).max(25.0));
+                    let m_branch = specs::tee_branch_m(dn, b_dn, spec.od);
+                    let _ = routing::build_forged_tee_solid(
+                        j_center,
+                        j_run,
+                        j_branch,
+                        spec.od,
+                        spec.id(),
+                        spec.wt,
+                        b_spec.od,
+                        b_spec.id(),
+                        b_spec.wt,
+                        c_run,
+                        m_branch,
+                        &format!("{actual_body} TeeFitting"),
+                        Some(&actual_body),
+                    );
+                }
                 tee_joined = true;
             }
 
             // 2-2) 직선 이경 연결 배관 외경(OD2) 결합
             let mut reducer_joined = false;
             if let Some((ref r_path, r_dn, r_spec, _, _)) = reducer_info {
-                run_cmd(
+                let red_tmp = format!("{actual_body} RedPipeTmp");
+                let red_out = run_cmd(
                     "solid.pipe",
                     r_path.solid_pipe_args(
                         r_spec.od,
-                        "join",
-                        Some(&[actual_body.as_str()]),
-                        &format!("{actual_body} ReducerPipe DN{r_dn} Outer"),
+                        "new",
                         None,
+                        &format!("{actual_body} ReducerPipe DN{r_dn} Outer"),
+                        Some(&red_tmp),
                     ),
+                )?;
+                let actual_red = red_out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&red_tmp)
+                    .to_string();
+                run_cmd(
+                    "solid.combine",
+                    json!({
+                        "operation": "join",
+                        "target": actual_body,
+                        "tools": [actual_red],
+                        "name": format!("{actual_body} ReducerPipeJoin")
+                    }),
                 )?;
                 reducer_joined = true;
             }
@@ -1773,24 +1931,50 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                 hide_browser_items(&sk_refs);
             }
 
-            // 4) T 분기관 내경(ID) 관통 절삭
+            // 4) T 분기관 내경(ID) 관통 절삭 (new + combine cut으로 가이드 바디 안전 보호)
             if let Some((ref b_path, b_dn, b_spec)) = branch_info {
                 let b_id = b_spec.id();
                 if b_id > 0.1 {
-                    if let Err(e) = run_cmd(
+                    let br_bore_tmp = format!("{actual_body} TeeBoreTmp");
+                    match run_cmd(
                         "solid.pipe",
                         b_path.solid_pipe_args(
                             b_id,
-                            "cut",
-                            Some(&[actual_body.as_str()]),
-                            &format!("{actual_body} TeeBranch DN{b_dn} Bore"),
+                            "new",
                             None,
+                            &format!("{actual_body} TeeBranch DN{b_dn} BoreTool"),
+                            Some(&br_bore_tmp),
                         ),
                     ) {
-                        log::log(
-                            Level::Warn,
-                            &tr!(format!("solid.pipe 분기관 내경(ID={b_id}) 절삭 실패: {e:?}"), format!("solid.pipe branch bore cut (ID={b_id}) failed: {e:?}")),
-                        );
+                        Ok(bo) => {
+                            let ab = bo
+                                .get("created_bodies")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| arr.first())
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&br_bore_tmp)
+                                .to_string();
+                            if let Err(e) = run_cmd(
+                                "solid.combine",
+                                json!({
+                                    "operation": "cut",
+                                    "target": actual_body,
+                                    "tools": [ab],
+                                    "name": format!("{actual_body} TeeBranch DN{b_dn} Bore")
+                                }),
+                            ) {
+                                log::log(
+                                    Level::Warn,
+                                    &tr!(format!("solid.pipe 분기관 내경(ID={b_id}) 절삭 실패: {e:?}"), format!("solid.pipe branch bore cut (ID={b_id}) failed: {e:?}")),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            log::log(
+                                Level::Warn,
+                                &tr!(format!("solid.pipe 분기관 내경 툴(ID={b_id}) 생성 실패: {e:?}"), format!("solid.pipe branch bore tool (ID={b_id}) failed: {e:?}")),
+                            );
+                        }
                     }
                 }
             }
@@ -1799,20 +1983,46 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             if let Some((ref r_path, r_dn, r_spec, red_h, ref pos_mode)) = reducer_info {
                 let r_id = r_spec.id();
                 if r_id > 0.1 {
-                    if let Err(e) = run_cmd(
+                    let r_bore_tmp = format!("{actual_body} RedBoreTmp");
+                    match run_cmd(
                         "solid.pipe",
                         r_path.solid_pipe_args(
                             r_id,
-                            "cut",
-                            Some(&[actual_body.as_str()]),
-                            &format!("{actual_body} ReducerPipe DN{r_dn} Bore"),
+                            "new",
                             None,
+                            &format!("{actual_body} ReducerPipe DN{r_dn} BoreTool"),
+                            Some(&r_bore_tmp),
                         ),
                     ) {
-                        log::log(
-                            Level::Warn,
-                            &tr!(format!("solid.pipe 이경 배관 내경(ID={r_id}) 절삭 실패: {e:?}"), format!("solid.pipe reducer pipe bore cut (ID={r_id}) failed: {e:?}")),
-                        );
+                        Ok(bo) => {
+                            let ab = bo
+                                .get("created_bodies")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| arr.first())
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&r_bore_tmp)
+                                .to_string();
+                            if let Err(e) = run_cmd(
+                                "solid.combine",
+                                json!({
+                                    "operation": "cut",
+                                    "target": actual_body,
+                                    "tools": [ab],
+                                    "name": format!("{actual_body} ReducerPipe DN{r_dn} Bore")
+                                }),
+                            ) {
+                                log::log(
+                                    Level::Warn,
+                                    &tr!(format!("solid.pipe 이경 배관 내경(ID={r_id}) 절삭 실패: {e:?}"), format!("solid.pipe reducer pipe bore cut (ID={r_id}) failed: {e:?}")),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            log::log(
+                                Level::Warn,
+                                &tr!(format!("solid.pipe 이경 배관 내경 툴(ID={r_id}) 생성 실패: {e:?}"), format!("solid.pipe reducer pipe bore tool (ID={r_id}) failed: {e:?}")),
+                            );
+                        }
                     }
                 }
 
@@ -2051,7 +2261,7 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                     format!("Route pipe completed: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
                 ),
             );
-            return Ok(json!({
+            let mut reply = json!({
                 "status": "ok",
                 "mode": main_path.mode_tag(),
                 "associative": is_associative,
@@ -2070,8 +2280,11 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                 "end_flange": end_flange_ok,
                 "branch_flange": branch_flange_ok,
                 "reducer_flange": reducer_flange_ok
-            })
-            .to_string());
+            });
+            if let (Some(r_mm), Some(obj)) = (applied_elbow_radius_mm, reply.as_object_mut()) {
+                obj.insert("elbow_radius_mm".into(), json!(r_mm));
+            }
+            return Ok(reply.to_string());
         }
     }
 
@@ -2315,45 +2528,66 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
         "elbow90" | "elbow45" => {
             let is_90 = ftype == "elbow90";
             let angle_deg: f64 = if is_90 { 90.0 } else { 45.0 };
-            let rad_mode = if is_90 {
-                p.elbow_radius.as_deref().unwrap_or("lr")
-            } else {
-                "lr"
+            let rad_mode = p.elbow_radius.as_deref().unwrap_or("lr");
+
+            let r_bend = match rad_mode {
+                "sr" => {
+                    if is_90 {
+                        fit.sr_radius.ok_or_else(|| {
+                            invalid_input(
+                                "elbow_radius",
+                                tr!(format!("DN{dn} 구경은 숏 엘보(1.0D) 규격이 없습니다. 롱 엘보(1.5D)를 선택하세요."), format!("Short Radius (1.0D) elbow is not available for DN{dn}. Select Long Radius (1.5D).")),
+                            )
+                        })?
+                    } else {
+                        fit.sr_radius.unwrap_or(fit.lr_radius * (2.0 / 3.0))
+                    }
+                }
+                "custom" => {
+                    let req_r = p.custom_elbow_radius.unwrap_or(fit.lr_radius);
+                    let min_r = (od * 0.55).ceil();
+                    if req_r < min_r {
+                        return Err(invalid_input(
+                            "custom_elbow_radius",
+                            tr!(
+                                format!("사용자 지정 엘보 반경 R({req_r:.1}mm)은 배관 외경 반지름보다 커야 합니다(DN{dn} 최소 R ≥ {min_r:.0}mm)."),
+                                format!("Custom elbow radius R ({req_r:.1}mm) must exceed pipe outer radius (DN{dn} minimum R ≥ {min_r:.0}mm).")
+                            ),
+                        ));
+                    }
+                    req_r
+                }
+                _ => fit.lr_radius,
             };
 
-            let r_bend = if rad_mode == "sr" {
-                fit.sr_radius.ok_or_else(|| {
-                    invalid_input(
-                        "elbow_radius",
-                        tr!(format!("DN{dn} 구경은 숏 엘보(1.0D) 규격이 없습니다. 롱 엘보(1.5D)를 선택하세요."), format!("Short Radius (1.0D) elbow is not available for DN{dn}. Select Long Radius (1.5D).")),
-                    )
-                })?
-            } else {
-                fit.lr_radius
+            let rad_tag = match rad_mode {
+                "sr" => "SR".to_string(),
+                "custom" => format!("R{r_bend:.0}"),
+                _ => "LR".to_string(),
             };
-
-            let rad_tag = if rad_mode == "sr" { "SR" } else { "LR" };
             let label = format!("Elbow{} {rad_tag} {std_str} DN{dn} SCH{}", angle_deg as u16, pipe.sch);
             let body = label.clone();
             log::log(Level::Info, &tr!(format!("엘보 생성: {label} (R={r_bend}mm, OD={od}mm)"), format!("Created elbow: {label} (R={r_bend}mm, OD={od}mm)")));
 
-            let sc_rel = match (is_90, rad_mode) {
-                (true, "sr") => "fittings/elbow90_sr.sc",
-                (true, _) => "fittings/elbow90_lr.sc",
-                (false, _) => "fittings/elbow45_lr.sc",
-            };
-            let cfg = format!("{std_str}_{}_DN{dn}", pipe.sch);
-            if let Some(item) = lib_ctx.insert_or_copy_sc(sc_rel, Some(&cfg), None, &label)? {
-                return Ok(json!({
-                    "status": "ok",
-                    "source": "library",
-                    "body": item.name,
-                    "bend_radius_mm": r_bend,
-                    "angle_deg": angle_deg,
-                    "od_mm": od,
-                    "id_mm": id
-                })
-                .to_string());
+            if rad_mode != "custom" && (is_90 || rad_mode == "lr") {
+                let sc_rel = match (is_90, rad_mode) {
+                    (true, "sr") => "fittings/elbow90_sr.sc",
+                    (true, _) => "fittings/elbow90_lr.sc",
+                    (false, _) => "fittings/elbow45_lr.sc",
+                };
+                let cfg = format!("{std_str}_{}_DN{dn}", pipe.sch);
+                if let Some(item) = lib_ctx.insert_or_copy_sc(sc_rel, Some(&cfg), None, &label)? {
+                    return Ok(json!({
+                        "status": "ok",
+                        "source": "library",
+                        "body": item.name,
+                        "bend_radius_mm": r_bend,
+                        "angle_deg": angle_deg,
+                        "od_mm": od,
+                        "id_mm": id
+                    })
+                    .to_string());
+                }
             }
 
             let comp_id = lib_ctx.begin_parametric_component(&label)?;
@@ -2404,85 +2638,101 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
         }
 
         "tee" => {
+            let branch_dn = match p.branch_dn.as_deref() {
+                None | Some("") | Some("same") => dn,
+                Some(_) => parse_dn("branch_dn", &p.branch_dn, &dn.to_string())?,
+            };
+            let branch_pipe = find_pipe(std, branch_dn, sch).ok_or_else(|| {
+                invalid_input(
+                    "branch_dn",
+                    tr!(format!("분기측 규격({std:?} DN{branch_dn} SCH {sch})이 데이터베이스에 없습니다."), format!("Branch pipe spec ({std:?} DN{branch_dn} SCH {sch}) not found.")),
+                )
+            })?;
+            if branch_pipe.od > od + 0.5 {
+                return Err(invalid_input(
+                    "branch_dn",
+                    tr!(format!("분기측 구경(DN{branch_dn})은 본관 구경(DN{dn})보다 클 수 없습니다."), format!("Branch size (DN{branch_dn}) cannot exceed run size (DN{dn}).")),
+                ));
+            }
             let c = fit.tee_c;
-            let label = format!("Tee {std_str} DN{dn} SCH{}", pipe.sch);
-            let body = label.clone();
-            log::log(Level::Info, &tr!(format!("동경 티 생성: {label} (C={c}mm, OD={od}mm)"), format!("Created equal tee: {label} (C={c}mm, OD={od}mm)")));
+            let m = specs::tee_branch_m(dn, branch_dn, od);
+            let is_equal = branch_dn == dn;
+            let label = if is_equal {
+                format!("Tee {std_str} DN{dn} SCH{}", pipe.sch)
+            } else {
+                format!("Tee {std_str} DN{dn}xDN{branch_dn} SCH{}", pipe.sch)
+            };
+            log::log(
+                Level::Info,
+                &tr!(
+                    format!("규격 티 생성: {label} (C={c}mm, M={m}mm, OD={od}mm, BrOD={}mm)", branch_pipe.od),
+                    format!("Created standard tee: {label} (C={c}mm, M={m}mm, OD={od}mm, BrOD={}mm)", branch_pipe.od)
+                ),
+            );
 
-            let cfg = format!("{std_str}_{}_DN{dn}", pipe.sch);
-            if let Some(item) = lib_ctx.insert_or_copy_sc("fittings/tee.sc", Some(&cfg), None, &label)? {
-                return Ok(json!({
-                    "status": "ok",
-                    "source": "library",
-                    "body": item.name,
-                    "center_to_end_mm": c,
-                    "od_mm": od,
-                    "id_mm": id
-                })
-                .to_string());
+            if is_equal {
+                let cfg = format!("{std_str}_{}_DN{dn}", pipe.sch);
+                if let Some(item) = lib_ctx.insert_or_copy_sc("fittings/tee.sc", Some(&cfg), None, &label)? {
+                    return Ok(json!({
+                        "status": "ok",
+                        "source": "library",
+                        "body": item.name,
+                        "center_to_end_mm": c,
+                        "branch_center_to_end_mm": m,
+                        "branch_dn": branch_dn,
+                        "od_mm": od,
+                        "id_mm": id
+                    })
+                    .to_string());
+                }
             }
 
-            let comp_id = lib_ctx.begin_parametric_component(&label)?;
-
-            run_cmd(
-                "solid.cylinder",
-                json!({
-                    "diameter": od,
-                    "height": 2.0 * c,
-                    "base": [0.0, 0.0, -c],
-                    "axis": "Z",
-                    "operation": "new",
-                    "body_name": body,
-                    "name": format!("{label} Run")
-                }),
-            )?;
-            run_cmd(
-                "solid.cylinder",
-                json!({
-                    "diameter": od,
-                    "height": c,
-                    "base": [0.0, 0.0, 0.0],
-                    "axis": "X",
-                    "operation": "join",
-                    "targets": [body],
-                    "name": format!("{label} Branch")
-                }),
+            let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
+            let pn = if is_equal {
+                format!("FIT-TEE-{std_str}-DN{dn}-SCH{}", pipe.sch)
+            } else {
+                format!("FIT-RTEE-{std_str}-DN{dn}xDN{branch_dn}-SCH{}", pipe.sch)
+            };
+            let desc = if is_equal {
+                format!("Equal Tee {std_str} DN{dn} SCH{} (2C={:.0}mm, {std_code})", pipe.sch, 2.0 * c)
+            } else {
+                format!("Reducing Tee {std_str} DN{dn}xDN{branch_dn} SCH{} (2C={:.0}mm, M={m:.0}mm, {std_code})", pipe.sch, 2.0 * c)
+            };
+            let comp_id = lib_ctx.begin_parametric_component_with_bom(
+                &label,
+                &pn,
+                &desc,
+                std_code,
+                tr!("피팅", "Fitting"),
+                None,
+                None,
             )?;
 
-            if id > 0.1 {
-                run_cmd(
-                    "solid.cylinder",
-                    json!({
-                        "diameter": id,
-                        "height": 2.0 * c + 4.0,
-                        "base": [0.0, 0.0, -c - 2.0],
-                        "axis": "Z",
-                        "operation": "cut",
-                        "targets": [body],
-                        "name": format!("{label} RunBore")
-                    }),
-                )?;
-                run_cmd(
-                    "solid.cylinder",
-                    json!({
-                        "diameter": id,
-                        "height": c + 2.0,
-                        "base": [0.0, 0.0, 0.0],
-                        "axis": "X",
-                        "operation": "cut",
-                        "targets": [body],
-                        "name": format!("{label} BranchBore")
-                    }),
-                )?;
-            }
+            let actual = routing::build_forged_tee_solid(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                od,
+                id,
+                pipe.wt,
+                branch_pipe.od,
+                branch_pipe.id(),
+                branch_pipe.wt,
+                c,
+                m,
+                &label,
+                None,
+            )?;
 
-            lib_ctx.apply_material_to_body(&body)?;
+            lib_ctx.apply_material_to_body(&actual)?;
             lib_ctx.finish_parametric_component(comp_id);
             Ok(json!({
                 "status": "ok",
-                "body": body,
+                "body": actual,
                 "material": lib_ctx.material_name(),
                 "center_to_end_mm": c,
+                "branch_center_to_end_mm": m,
+                "branch_dn": branch_dn,
                 "od_mm": od,
                 "id_mm": id
             })
@@ -3194,7 +3444,7 @@ fn route_pipe_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Re
 /// `[cut_rel_min, cut_rel_max]`(`raw_center` 기준 상대 좌표)이 안전 여유(양 끝 3mm)를 유지하며
 /// 들어갈 수 있는지 검사하고, 끝단·인접 엘보에 너무 가까운 경우 안전 구간 내 보정 이동량(`delta`)을 반환합니다.
 /// 직선 구간 자체가 절단 폭 + 6mm보다 짧으면 `None`을 반환합니다.
-fn clamp_mid_pipe_cut_delta(
+pub(crate) fn clamp_mid_pipe_cut_delta(
     seg_start: [f64; 3],
     seg_end: [f64; 3],
     axis_dir: [f64; 3],
@@ -3218,7 +3468,7 @@ fn clamp_mid_pipe_cut_delta(
 }
 
 /// 동일 바디가 앞선 절단으로 분할(`Body` / `Body (1)`)된 경우, `pt`를 포함하는 실제 분할 바디 이름을 찾습니다.
-fn find_split_pipe_body_containing(base_body: &str, pt: [f64; 3]) -> Option<String> {
+pub(crate) fn find_split_pipe_body_containing(base_body: &str, pt: [f64; 3]) -> Option<String> {
     let meas = run_cmd("inspect.measure", json!({})).ok()?;
     let bodies = meas.get("bodies")?.as_array()?;
     let mut best: Option<(f64, String)> = None;

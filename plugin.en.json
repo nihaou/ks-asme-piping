@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.7.1",
+ "version": "0.8.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "KS/ASME piping & steel plugin: 3-axis associative 3D routing, in-place route/elbow/3D-bend/DN editor, viewport-draggable cylindrical-joint valves & flanges, extensions/taps, structural steel, and live BOM.",
+ "description": "KS/ASME piping plugin with 3-axis associative 3D edge routing (custom R), in-place pipe/elbow editing, standard Tee fitting branch insertion, viewport-draggable valves/flanges, steel sections, and live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -536,6 +536,96 @@
     }
    ],
    "default": "keep"
+  },
+  "branch_dn_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "same",
+     "title": "Same as Main (Equal Tee)"
+    },
+    {
+     "const": "15",
+     "title": "15A / DN15 (1/2\")"
+    },
+    {
+     "const": "20",
+     "title": "20A / DN20 (3/4\")"
+    },
+    {
+     "const": "25",
+     "title": "25A / DN25 (1\")"
+    },
+    {
+     "const": "32",
+     "title": "32A / DN32 (1-1/4\")"
+    },
+    {
+     "const": "40",
+     "title": "40A / DN40 (1-1/2\")"
+    },
+    {
+     "const": "50",
+     "title": "50A / DN50 (2\")"
+    },
+    {
+     "const": "65",
+     "title": "65A / DN65 (2-1/2\")"
+    },
+    {
+     "const": "80",
+     "title": "80A / DN80 (3\")"
+    },
+    {
+     "const": "90",
+     "title": "90A / DN90 (3-1/2\")"
+    },
+    {
+     "const": "100",
+     "title": "100A / DN100 (4\")"
+    },
+    {
+     "const": "125",
+     "title": "125A / DN125 (5\")"
+    },
+    {
+     "const": "150",
+     "title": "150A / DN150 (6\")"
+    },
+    {
+     "const": "200",
+     "title": "200A / DN200 (8\")"
+    },
+    {
+     "const": "250",
+     "title": "250A / DN250 (10\")"
+    },
+    {
+     "const": "300",
+     "title": "300A / DN300 (12\")"
+    },
+    {
+     "const": "350",
+     "title": "350A / DN350 (14\")"
+    },
+    {
+     "const": "400",
+     "title": "400A / DN400 (16\")"
+    },
+    {
+     "const": "450",
+     "title": "450A / DN450 (18\")"
+    },
+    {
+     "const": "500",
+     "title": "500A / DN500 (20\")"
+    },
+    {
+     "const": "600",
+     "title": "600A / DN600 (24\")"
+    }
+   ],
+   "default": "same"
   }
  },
  "runtime": {
@@ -673,9 +763,34 @@
          "const": "sr",
          "title": "Short Radius (1.0D Short)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "Custom Radius R (mm)"
         }
        ],
        "default": "lr"
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Custom Bend Radius R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "uniform"
+         },
+         {
+          "field": "pipe_elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
       },
       "corner_1_elbow": {
        "$ref": "#/$defs/corner_elbow_opt",
@@ -907,7 +1022,7 @@
       },
       "add_branch_tee": {
        "type": "boolean",
-       "title": "Add Tee Branch",
+       "title": "Add T-Branch Pipe (with Forged Tee Collar)",
        "default": false,
        "x-solidcraft-section": "3. Branch (Tee) & Reducer"
       },
@@ -920,163 +1035,12 @@
        }
       },
       "branch_dn": {
-       "type": "string",
-       "title": "Branch Size (Equal / Reducing Tee)",
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "Branch Tee Size (Equal / Reducing)",
        "x-solidcraft-visible-when": {
         "field": "add_branch_tee",
         "eq": true
-       },
-       "oneOf": [
-        {
-         "const": "same",
-         "title": "Same as Run (Equal Tee)"
-        },
-        {
-         "const": "6",
-         "title": "DN6 (1/8\")"
-        },
-        {
-         "const": "8",
-         "title": "DN8 (1/4\")"
-        },
-        {
-         "const": "10",
-         "title": "DN10 (3/8\")"
-        },
-        {
-         "const": "15",
-         "title": "15A / DN15 (1/2\")"
-        },
-        {
-         "const": "20",
-         "title": "20A / DN20 (3/4\")"
-        },
-        {
-         "const": "25",
-         "title": "25A / DN25 (1\")"
-        },
-        {
-         "const": "32",
-         "title": "32A / DN32 (1-1/4\")"
-        },
-        {
-         "const": "40",
-         "title": "40A / DN40 (1-1/2\")"
-        },
-        {
-         "const": "50",
-         "title": "50A / DN50 (2\")"
-        },
-        {
-         "const": "65",
-         "title": "65A / DN65 (2-1/2\")"
-        },
-        {
-         "const": "80",
-         "title": "80A / DN80 (3\")"
-        },
-        {
-         "const": "90",
-         "title": "90A / DN90 (3-1/2\")"
-        },
-        {
-         "const": "100",
-         "title": "100A / DN100 (4\")"
-        },
-        {
-         "const": "125",
-         "title": "125A / DN125 (5\")"
-        },
-        {
-         "const": "150",
-         "title": "150A / DN150 (6\")"
-        },
-        {
-         "const": "200",
-         "title": "200A / DN200 (8\")"
-        },
-        {
-         "const": "250",
-         "title": "250A / DN250 (10\")"
-        },
-        {
-         "const": "300",
-         "title": "300A / DN300 (12\")"
-        },
-        {
-         "const": "350",
-         "title": "350A / DN350 (14\")"
-        },
-        {
-         "const": "400",
-         "title": "400A / DN400 (16\")"
-        },
-        {
-         "const": "450",
-         "title": "450A / DN450 (18\")"
-        },
-        {
-         "const": "500",
-         "title": "500A / DN500 (20\")"
-        },
-        {
-         "const": "550",
-         "title": "550A / DN550 (22\")"
-        },
-        {
-         "const": "600",
-         "title": "600A / DN600 (24\")"
-        },
-        {
-         "const": "650",
-         "title": "DN650 (26\")"
-        },
-        {
-         "const": "700",
-         "title": "DN700 (28\")"
-        },
-        {
-         "const": "750",
-         "title": "DN750 (30\")"
-        },
-        {
-         "const": "800",
-         "title": "DN800 (32\")"
-        },
-        {
-         "const": "850",
-         "title": "DN850 (34\")"
-        },
-        {
-         "const": "900",
-         "title": "DN900 (36\")"
-        },
-        {
-         "const": "950",
-         "title": "DN950 (38\")"
-        },
-        {
-         "const": "1000",
-         "title": "DN1000 (40\")"
-        },
-        {
-         "const": "1050",
-         "title": "DN1050 (42\")"
-        },
-        {
-         "const": "1100",
-         "title": "DN1100 (44\")"
-        },
-        {
-         "const": "1150",
-         "title": "DN1150 (46\")"
-        },
-        {
-         "const": "1200",
-         "title": "DN1200 (48\")"
-        }
-       ],
-       "default": "same"
+       }
       },
       "branch_end_flange": {
        "type": "boolean",
@@ -1382,7 +1346,8 @@
      "x-solidcraft-icon": "icons/route_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "x-solidcraft-submit-label": "Create Pipe Route"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "edit-pipe",
@@ -2285,19 +2250,19 @@
      {
       "kind": "menu",
       "name": "Plugins",
-      "label": "KS/ASME Extend & Branch Pipe"
+      "label": "KS/ASME Extend & Tee Branch"
      },
      {
       "kind": "ribbon",
       "name": "Model",
-      "label": "KS/ASME Extend & Branch Pipe",
+      "label": "KS/ASME Extend & Tee Branch",
       "model_group": false
      }
     ],
     "input_schema": {
      "type": "object",
-     "title": "Extend Pipe End & 90° Pipe-Wall Branch Tap",
-     "description": "Click pipe end face(s)/rim(s) to extend with straight, elbow, reducer, or cap; click a pipe cylinder wall to tap a 90° branch pipe with saddle cut.",
+     "title": "Extend Pipe & Standard Tee Branch (Straight · Elbow · Tee · Reducer · Cap)",
+     "description": "Pick a pipe cylinder wall to auto-cut and insert a standard KS/ASME Tee fitting (equal/reducing), or pick a pipe end face/rim to attach pipe, elbow (custom R), Tee, reducer, or cap.",
      "x-solidcraft-icon": "icons/extend_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "required": [
@@ -2328,6 +2293,11 @@
          "const": "elbow45",
          "title": "45° Elbow",
          "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "tee",
+         "title": "Standard Tee Fitting (Equal / Reducing Tee)",
+         "x-solidcraft-icon": "icons/tee.svg"
         },
         {
          "const": "reducer",
@@ -2367,85 +2337,39 @@
         ]
        }
       },
-      "branch_dn": {
-       "type": "string",
-       "title": "Branch Pipe Size (Equal / Reducing)",
-       "description": "Choose 'Same as Main' for an equal branch or pick a smaller nominal size for a reducing branch.",
-       "oneOf": [
-        {
-         "const": "same",
-         "title": "Same as Main Pipe (Equal Branch)"
-        },
-        {
-         "const": "15",
-         "title": "15A / DN15 (1/2\")"
-        },
-        {
-         "const": "20",
-         "title": "20A / DN20 (3/4\")"
-        },
-        {
-         "const": "25",
-         "title": "25A / DN25 (1\")"
-        },
-        {
-         "const": "32",
-         "title": "32A / DN32 (1-1/4\")"
-        },
-        {
-         "const": "40",
-         "title": "40A / DN40 (1-1/2\")"
-        },
-        {
-         "const": "50",
-         "title": "50A / DN50 (2\")"
-        },
-        {
-         "const": "65",
-         "title": "65A / DN65 (2-1/2\")"
-        },
-        {
-         "const": "80",
-         "title": "80A / DN80 (3\")"
-        },
-        {
-         "const": "100",
-         "title": "100A / DN100 (4\")"
-        },
-        {
-         "const": "125",
-         "title": "125A / DN125 (5\")"
-        },
-        {
-         "const": "150",
-         "title": "150A / DN150 (6\")"
-        },
-        {
-         "const": "200",
-         "title": "200A / DN200 (8\")"
-        },
-        {
-         "const": "250",
-         "title": "250A / DN250 (10\")"
-        },
-        {
-         "const": "300",
-         "title": "300A / DN300 (12\")"
-        }
-       ],
-       "default": "same",
+      "tee_branch_length": {
+       "type": "number",
+       "title": "Tee Branch Pipe Length (mm, 0 = Tee Only)",
+       "minimum": 0,
+       "maximum": 20000,
+       "default": 0,
+       "unit": "mm",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "branch_tap"
+        "eq": "tee"
+       }
+      },
+      "branch_dn": {
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "Branch Size (Equal / Reducing Tee)",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "tee",
+         "branch_tap"
+        ]
        }
       },
       "cut_existing_pipe": {
        "type": "boolean",
-       "title": "Auto-cut Tap Hole in Main Pipe Wall",
+       "title": "Auto-Cut Main Pipe (Tee 2C Spool / Tap Hole)",
        "default": true,
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "branch_tap"
+        "in": [
+         "tee",
+         "branch_tap"
+        ]
        }
       },
       "elbow_radius": {
@@ -2461,12 +2385,39 @@
          "const": "sr",
          "title": "Short Radius (SR, 1.0D)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "Custom Radius R (mm)"
         }
        ],
        "default": "lr",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "elbow90"
+        "in": [
+         "elbow90",
+         "elbow45"
+        ]
+       }
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Custom Elbow Radius R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "extend_type",
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
+         },
+         {
+          "field": "elbow_radius",
+          "eq": "custom"
+         }
+        ]
        }
       },
       "bend_angle_deg": {
@@ -2480,8 +2431,16 @@
         "in": [
          "elbow90",
          "elbow45",
+         "tee",
          "branch_tap"
         ]
+       }
+      },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "tee"
        }
       },
       "reducer_dn2": {
@@ -2529,6 +2488,7 @@
          "straight",
          "elbow90",
          "elbow45",
+         "tee",
          "reducer",
          "branch_tap"
         ]
@@ -2617,7 +2577,8 @@
       }
      },
      "x-solidcraft-submit-label": "Extend / Tap Pipe"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "make",
@@ -3023,7 +2984,7 @@
         },
         {
          "const": "tee",
-         "title": "Equal Tee",
+         "title": "Standard Tee (Equal / Reducing Tee)",
          "x-solidcraft-icon": "icons/tee.svg"
         },
         {
@@ -3045,7 +3006,10 @@
          },
          {
           "field": "fitting_type",
-          "eq": "elbow90"
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
          }
         ]
        },
@@ -3059,9 +3023,37 @@
          "const": "sr",
          "title": "Short Radius (1.0D, DN25+)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "Custom Radius R (mm)"
         }
        ],
        "default": "lr"
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Custom Elbow Radius R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
+         },
+         {
+          "field": "elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
       },
       "reducer_dn2": {
        "type": "string",
@@ -3161,6 +3153,22 @@
         }
        ],
        "default": "40"
+      },
+      "branch_dn": {
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "Branch Size (Equal / Reducing Tee)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "tee"
+         }
+        ]
+       }
       },
       "rating_ks": {
        "$ref": "#/$defs/rating_ks_opt",

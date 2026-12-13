@@ -1,0 +1,26 @@
+{
+  "entry": "make",
+  "description": "Create standalone forged KS B 1522 Reducing Tee DN80xDN50 at origin",
+  "params": {
+    "category": "fitting",
+    "fitting_type": "tee",
+    "standard": "ks",
+    "dn": "80",
+    "branch_dn": "50",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "center_to_end_mm": 86.0,
+        "branch_dn": 50,
+        "od_mm": 89.1
+      }
+    },
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.001
+  }
+}

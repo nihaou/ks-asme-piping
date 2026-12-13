@@ -1,0 +1,33 @@
+{
+  "entry": "extend-pipe",
+  "description": "Extend ExistingPipe end face with a custom radius R=110mm 45-degree elbow",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "extend_type": "elbow45",
+    "elbow_radius": "custom",
+    "custom_elbow_radius": 110.0,
+    "bend_angle_deg": 0.0,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "add_end_flange": false,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "elbow45",
+        "detected_dns": [50]
+      }
+    },
+    "model": {
+      "body_count": 2
+    },
+    "tolerance": 0.001
+  }
+}

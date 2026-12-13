@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.7.1",
+ "version": "0.8.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "스케치·3축 연동 3D 모서리 배관 라우팅, 기존 배관 경로·엘보우·3D 전환 코너·관경 인플레이스 수정, 뷰포트 드래그 조인트 밸브/플랜지, 연장·분기, 형강 및 실시간 BOM을 지원하는 KS/ASME 플러그인입니다.",
+ "description": "스케치·3축 연동 3D 모서리 배관 라우팅(지정 R 지원), 경로·엘보우 인플레이스 수정, 규격 티(T) 피팅 삽입·분기, 뷰포트 드래그 밸브/플랜지, 형강 및 실시간 BOM을 지원하는 KS/ASME 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -536,6 +536,96 @@
     }
    ],
    "default": "keep"
+  },
+  "branch_dn_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "same",
+     "title": "본관과 동일 (동경 T)"
+    },
+    {
+     "const": "15",
+     "title": "15A / DN15 (1/2\")"
+    },
+    {
+     "const": "20",
+     "title": "20A / DN20 (3/4\")"
+    },
+    {
+     "const": "25",
+     "title": "25A / DN25 (1\")"
+    },
+    {
+     "const": "32",
+     "title": "32A / DN32 (1-1/4\")"
+    },
+    {
+     "const": "40",
+     "title": "40A / DN40 (1-1/2\")"
+    },
+    {
+     "const": "50",
+     "title": "50A / DN50 (2\")"
+    },
+    {
+     "const": "65",
+     "title": "65A / DN65 (2-1/2\")"
+    },
+    {
+     "const": "80",
+     "title": "80A / DN80 (3\")"
+    },
+    {
+     "const": "90",
+     "title": "90A / DN90 (3-1/2\")"
+    },
+    {
+     "const": "100",
+     "title": "100A / DN100 (4\")"
+    },
+    {
+     "const": "125",
+     "title": "125A / DN125 (5\")"
+    },
+    {
+     "const": "150",
+     "title": "150A / DN150 (6\")"
+    },
+    {
+     "const": "200",
+     "title": "200A / DN200 (8\")"
+    },
+    {
+     "const": "250",
+     "title": "250A / DN250 (10\")"
+    },
+    {
+     "const": "300",
+     "title": "300A / DN300 (12\")"
+    },
+    {
+     "const": "350",
+     "title": "350A / DN350 (14\")"
+    },
+    {
+     "const": "400",
+     "title": "400A / DN400 (16\")"
+    },
+    {
+     "const": "450",
+     "title": "450A / DN450 (18\")"
+    },
+    {
+     "const": "500",
+     "title": "500A / DN500 (20\")"
+    },
+    {
+     "const": "600",
+     "title": "600A / DN600 (24\")"
+    }
+   ],
+   "default": "same"
   }
  },
  "runtime": {
@@ -673,9 +763,34 @@
          "const": "sr",
          "title": "Short Radius (1.0D 숏)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "사용자 지정 반경 R (mm)"
         }
        ],
        "default": "lr"
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "사용자 지정 곡률 반경 R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "auto_elbow",
+          "eq": true
+         },
+         {
+          "field": "elbow_apply_mode",
+          "eq": "uniform"
+         },
+         {
+          "field": "pipe_elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
       },
       "corner_1_elbow": {
        "$ref": "#/$defs/corner_elbow_opt",
@@ -907,7 +1022,7 @@
       },
       "add_branch_tee": {
        "type": "boolean",
-       "title": "T 배관 (분기선) 추가",
+       "title": "T 배관 (분기선 + 규격 티 보강) 추가",
        "default": false,
        "x-solidcraft-section": "3. T 분기 · 이경(레듀샤) 연결"
       },
@@ -920,163 +1035,12 @@
        }
       },
       "branch_dn": {
-       "type": "string",
-       "title": "분기(T) 관경 (동경/이경)",
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "분기(T) 관경 (동경 / 이경)",
        "x-solidcraft-visible-when": {
         "field": "add_branch_tee",
         "eq": true
-       },
-       "oneOf": [
-        {
-         "const": "same",
-         "title": "본관과 동일 (동경 T)"
-        },
-        {
-         "const": "6",
-         "title": "DN6 (1/8\")"
-        },
-        {
-         "const": "8",
-         "title": "DN8 (1/4\")"
-        },
-        {
-         "const": "10",
-         "title": "DN10 (3/8\")"
-        },
-        {
-         "const": "15",
-         "title": "15A / DN15 (1/2\")"
-        },
-        {
-         "const": "20",
-         "title": "20A / DN20 (3/4\")"
-        },
-        {
-         "const": "25",
-         "title": "25A / DN25 (1\")"
-        },
-        {
-         "const": "32",
-         "title": "32A / DN32 (1-1/4\")"
-        },
-        {
-         "const": "40",
-         "title": "40A / DN40 (1-1/2\")"
-        },
-        {
-         "const": "50",
-         "title": "50A / DN50 (2\")"
-        },
-        {
-         "const": "65",
-         "title": "65A / DN65 (2-1/2\")"
-        },
-        {
-         "const": "80",
-         "title": "80A / DN80 (3\")"
-        },
-        {
-         "const": "90",
-         "title": "90A / DN90 (3-1/2\")"
-        },
-        {
-         "const": "100",
-         "title": "100A / DN100 (4\")"
-        },
-        {
-         "const": "125",
-         "title": "125A / DN125 (5\")"
-        },
-        {
-         "const": "150",
-         "title": "150A / DN150 (6\")"
-        },
-        {
-         "const": "200",
-         "title": "200A / DN200 (8\")"
-        },
-        {
-         "const": "250",
-         "title": "250A / DN250 (10\")"
-        },
-        {
-         "const": "300",
-         "title": "300A / DN300 (12\")"
-        },
-        {
-         "const": "350",
-         "title": "350A / DN350 (14\")"
-        },
-        {
-         "const": "400",
-         "title": "400A / DN400 (16\")"
-        },
-        {
-         "const": "450",
-         "title": "450A / DN450 (18\")"
-        },
-        {
-         "const": "500",
-         "title": "500A / DN500 (20\")"
-        },
-        {
-         "const": "550",
-         "title": "550A / DN550 (22\")"
-        },
-        {
-         "const": "600",
-         "title": "600A / DN600 (24\")"
-        },
-        {
-         "const": "650",
-         "title": "DN650 (26\")"
-        },
-        {
-         "const": "700",
-         "title": "DN700 (28\")"
-        },
-        {
-         "const": "750",
-         "title": "DN750 (30\")"
-        },
-        {
-         "const": "800",
-         "title": "DN800 (32\")"
-        },
-        {
-         "const": "850",
-         "title": "DN850 (34\")"
-        },
-        {
-         "const": "900",
-         "title": "DN900 (36\")"
-        },
-        {
-         "const": "950",
-         "title": "DN950 (38\")"
-        },
-        {
-         "const": "1000",
-         "title": "DN1000 (40\")"
-        },
-        {
-         "const": "1050",
-         "title": "DN1050 (42\")"
-        },
-        {
-         "const": "1100",
-         "title": "DN1100 (44\")"
-        },
-        {
-         "const": "1150",
-         "title": "DN1150 (46\")"
-        },
-        {
-         "const": "1200",
-         "title": "DN1200 (48\")"
-        }
-       ],
-       "default": "same"
+       }
       },
       "branch_end_flange": {
        "type": "boolean",
@@ -1382,7 +1346,8 @@
      "x-solidcraft-icon": "icons/route_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "x-solidcraft-submit-label": "배관 라우팅 생성"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "edit-pipe",
@@ -2285,19 +2250,19 @@
      {
       "kind": "menu",
       "name": "Plugins",
-      "label": "KS·ASME 파이프 연장·분기"
+      "label": "KS·ASME 파이프 연장·T 분기"
      },
      {
       "kind": "ribbon",
       "name": "Model",
-      "label": "KS·ASME 파이프 연장·분기",
+      "label": "KS·ASME 파이프 연장·T 분기",
       "model_group": false
      }
     ],
     "input_schema": {
      "type": "object",
-     "title": "파이프 끝단 연장 · 외벽 90° 분기 (직관·엘보·리듀서·캡·분기)",
-     "description": "파이프 끝단 면/원형 모서리를 클릭하면 직관·엘보·리듀서·캡을 이어 붙이고, 파이프 원통 외벽을 클릭하면 90° 분기 지관(Branch Tap)을 자동 생성합니다.",
+     "title": "파이프 연장 · 규격 티(T) 분기 (직관·엘보·T 피팅·리듀서·캡)",
+     "description": "파이프 원통 외벽을 클릭하면 규격 티(T) 피팅(동경·이경)을 자동 절단·삽입하고, 끝단면/모서리를 클릭하면 직관·엘보(지정 R)·티·리듀서·캡을 이어 붙입니다.",
      "x-solidcraft-icon": "icons/extend_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "required": [
@@ -2328,6 +2293,11 @@
          "const": "elbow45",
          "title": "45° 엘보 연결 (Elbow 45°)",
          "x-solidcraft-icon": "icons/elbow45.svg"
+        },
+        {
+         "const": "tee",
+         "title": "규격 티(T) 피팅 분기 (동경·이경 T 삽입/연결)",
+         "x-solidcraft-icon": "icons/tee.svg"
         },
         {
          "const": "reducer",
@@ -2367,85 +2337,39 @@
         ]
        }
       },
-      "branch_dn": {
-       "type": "string",
-       "title": "분기 지관 호칭경 (동경 / 이경)",
-       "description": "비워 두거나 '본관과 동일'을 선택하면 본관과 같은 관경(동경 T)으로 분기됩니다.",
-       "oneOf": [
-        {
-         "const": "same",
-         "title": "본관과 동일 (동경 분기)"
-        },
-        {
-         "const": "15",
-         "title": "15A / DN15 (1/2\")"
-        },
-        {
-         "const": "20",
-         "title": "20A / DN20 (3/4\")"
-        },
-        {
-         "const": "25",
-         "title": "25A / DN25 (1\")"
-        },
-        {
-         "const": "32",
-         "title": "32A / DN32 (1-1/4\")"
-        },
-        {
-         "const": "40",
-         "title": "40A / DN40 (1-1/2\")"
-        },
-        {
-         "const": "50",
-         "title": "50A / DN50 (2\")"
-        },
-        {
-         "const": "65",
-         "title": "65A / DN65 (2-1/2\")"
-        },
-        {
-         "const": "80",
-         "title": "80A / DN80 (3\")"
-        },
-        {
-         "const": "100",
-         "title": "100A / DN100 (4\")"
-        },
-        {
-         "const": "125",
-         "title": "125A / DN125 (5\")"
-        },
-        {
-         "const": "150",
-         "title": "150A / DN150 (6\")"
-        },
-        {
-         "const": "200",
-         "title": "200A / DN200 (8\")"
-        },
-        {
-         "const": "250",
-         "title": "250A / DN250 (10\")"
-        },
-        {
-         "const": "300",
-         "title": "300A / DN300 (12\")"
-        }
-       ],
-       "default": "same",
+      "tee_branch_length": {
+       "type": "number",
+       "title": "티(T) 분기구 직관 연장 길이 (mm, 0=티 피팅만)",
+       "minimum": 0,
+       "maximum": 20000,
+       "default": 0,
+       "unit": "mm",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "branch_tap"
+        "eq": "tee"
+       }
+      },
+      "branch_dn": {
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "분기(T) 관경 (동경 / 이경)",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "in": [
+         "tee",
+         "branch_tap"
+        ]
        }
       },
       "cut_existing_pipe": {
        "type": "boolean",
-       "title": "본관 외벽 분기 유로 홀 자동 관통",
+       "title": "본관 자동 절단 (티 전장 2C 스풀 / 외벽 유로 홀)",
        "default": true,
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "branch_tap"
+        "in": [
+         "tee",
+         "branch_tap"
+        ]
        }
       },
       "elbow_radius": {
@@ -2461,12 +2385,39 @@
          "const": "sr",
          "title": "숏 엘보 (SR, 1.0D)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "사용자 지정 반경 R (mm)"
         }
        ],
        "default": "lr",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "elbow90"
+        "in": [
+         "elbow90",
+         "elbow45"
+        ]
+       }
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "사용자 지정 엘보 반경 R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "extend_type",
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
+         },
+         {
+          "field": "elbow_radius",
+          "eq": "custom"
+         }
+        ]
        }
       },
       "bend_angle_deg": {
@@ -2480,8 +2431,16 @@
         "in": [
          "elbow90",
          "elbow45",
+         "tee",
          "branch_tap"
         ]
+       }
+      },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "tee"
        }
       },
       "reducer_dn2": {
@@ -2529,6 +2488,7 @@
          "straight",
          "elbow90",
          "elbow45",
+         "tee",
          "reducer",
          "branch_tap"
         ]
@@ -2617,7 +2577,8 @@
       }
      },
      "x-solidcraft-submit-label": "배관 연장·분기"
-    }
+    },
+    "dialog_hook": true
    },
    {
     "name": "make",
@@ -3023,7 +2984,7 @@
         },
         {
          "const": "tee",
-         "title": "동경 티 (Equal Tee)",
+         "title": "규격 티 (동경·이경 Tee)",
          "x-solidcraft-icon": "icons/tee.svg"
         },
         {
@@ -3045,7 +3006,10 @@
          },
          {
           "field": "fitting_type",
-          "eq": "elbow90"
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
          }
         ]
        },
@@ -3059,9 +3023,37 @@
          "const": "sr",
          "title": "숏 엘보 - Short Radius (1.0D, 25A 이상)",
          "x-solidcraft-icon": "icons/elbow_sr.svg"
+        },
+        {
+         "const": "custom",
+         "title": "사용자 지정 반경 R (mm)"
         }
        ],
        "default": "lr"
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "사용자 지정 엘보 반경 R (mm)",
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "in": [
+           "elbow90",
+           "elbow45"
+          ]
+         },
+         {
+          "field": "elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
       },
       "reducer_dn2": {
        "type": "string",
@@ -3161,6 +3153,22 @@
         }
        ],
        "default": "40"
+      },
+      "branch_dn": {
+       "$ref": "#/$defs/branch_dn_opt",
+       "title": "분기측 호칭경 (동경 / 이경 T)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "tee"
+         }
+        ]
+       }
       },
       "rating_ks": {
        "$ref": "#/$defs/rating_ks_opt",

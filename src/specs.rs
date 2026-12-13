@@ -766,6 +766,24 @@ pub fn find_fitting(dn: u16) -> Option<&'static FittingSpec> {
     FITTINGS.iter().find(|f| f.dn == dn)
 }
 
+/// KS B 1522 / ASME B16.9 동경·이경 티(Tee) 분기구 중심~끝단 거리 `M` (mm) 산출.
+/// - 동경 티 (`branch_dn == main_dn`): 본관 `C` (`tee_c`)와 동일.
+/// - 이경 티 (`branch_dn < main_dn`): 표준 Reducing Outlet Tee 비율을 반영하며
+///   본관 외벽에서 최소 16 mm 이상 용접 여유가 확보되도록 보정합니다.
+pub fn tee_branch_m(main_dn: u16, branch_dn: u16, main_od: f64) -> f64 {
+    let main_c = find_fitting(main_dn)
+        .map(|f| f.tee_c)
+        .unwrap_or((main_od * 1.05).max(25.0));
+    if branch_dn >= main_dn {
+        return main_c;
+    }
+    let branch_c = find_fitting(branch_dn)
+        .map(|f| f.tee_c)
+        .unwrap_or(main_c * 0.78);
+    let raw = (main_c * 0.58 + branch_c * 0.42).round();
+    raw.max((main_od * 0.5 + 16.0).ceil()).min(main_c)
+}
+
 
 // ============================================================================
 // 6. KS D 3502 형강 테이블 (H형강 18종 / ㄷ형강 13종, 단위: mm / kg)
@@ -989,5 +1007,17 @@ mod tests {
         assert_eq!(detect_dn_from_diameter(Standard::Ks, 114.3), Some((100, "OD")));
         assert_eq!(detect_dn_from_diameter(Standard::Ks, 52.9), Some((50, "ID")));
         assert_eq!(detect_dn_from_diameter(Standard::Asme, 88.9), Some((80, "OD")));
+    }
+
+    #[test]
+    fn tee_branch_m_matches_ks_asme_equal_and_reducing() {
+        // Equal Tee DN50: M == C == 64mm
+        assert_eq!(tee_branch_m(50, 50, 60.5), 64.0);
+        // Reducing Tee DN50xDN40: ~60-61mm, always <= C and > OD/2 + 16
+        let m_50_40 = tee_branch_m(50, 40, 60.5);
+        assert!((58.0..=64.0).contains(&m_50_40));
+        // Reducing Tee DN100xDN50: ~88-89mm
+        let m_100_50 = tee_branch_m(100, 50, 114.3);
+        assert!((84.0..=92.0).contains(&m_100_50));
     }
 }

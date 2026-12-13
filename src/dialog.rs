@@ -14,7 +14,10 @@ use crate::edit_pipe::discover_pipe_from_selection;
 use crate::path::{
     dist3, dot3, orthonormal_frame, resolve_pipe_targets, sub3, PipePickTarget, ResolvedPath,
 };
-use crate::specs::{detect_dn_from_diameter, find_fitting, find_flange, find_valve, Standard};
+use crate::specs::{
+    detect_dn_from_diameter, find_fitting, find_flange, find_pipe_default, find_valve,
+    tee_branch_m, Standard,
+};
 use crate::{parse_dn, parse_standard, run_cmd, UnifiedParams};
 
 macro_rules! tr_dlg {
@@ -921,6 +924,265 @@ fn build_edit_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
     patches
 }
 
+fn build_route_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
+    let mut patches = Map::new();
+    let std = parse_standard(&p.standard).unwrap_or(Standard::Ks);
+    let dn = parse_dn("dn", &p.dn, "50").unwrap_or(50);
+    let lr = find_fitting(dn)
+        .map(|f| f.lr_radius)
+        .unwrap_or((dn as f64 * 1.5).max(15.0));
+    let sr = find_fitting(dn)
+        .and_then(|f| f.sr_radius)
+        .unwrap_or((dn as f64).max(12.0));
+    let od = find_pipe_default(std, dn).map(|s| s.od).unwrap_or(dn as f64 + 10.0);
+
+    patches.insert(
+        "pipe_elbow_radius".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!("DN{dn} 기준: 1.5D LR = {lr:.1}mm · 1.0D SR = {sr:.1}mm · 사용자 지정 R(mm) 직접 입력 가능"),
+                format!("DN{dn} radii: 1.5D LR = {lr:.1}mm · 1.0D SR = {sr:.1}mm · or enter custom R (mm)")
+            )
+        }),
+    );
+
+    if p.pipe_elbow_radius.as_deref() == Some("custom") {
+        let req_r = p.custom_elbow_radius.unwrap_or(lr);
+        let min_safe = (od * 0.55).ceil();
+        let ratio_d = req_r / (dn as f64).max(1.0);
+        let hint = if req_r < min_safe {
+            tr_dlg!(
+                format!("⚠ R={req_r:.1}mm가 배관 외경(Ø{od:.1}mm) 반지름보다 작습니다 (권장 R ≥ {min_safe:.0}mm)"),
+                format!("⚠ R={req_r:.1}mm is smaller than pipe outer radius (Ø{od:.1}mm; recommended R ≥ {min_safe:.0}mm)")
+            )
+        } else {
+            tr_dlg!(
+                format!("✓ 지정 반경 R={req_r:.1}mm (≈{ratio_d:.2}D | 표준 LR={lr:.1}mm · SR={sr:.1}mm)"),
+                format!("✓ Custom R={req_r:.1}mm (≈{ratio_d:.2}D | Std LR={lr:.1}mm · SR={sr:.1}mm)")
+            )
+        };
+        patches.insert("custom_elbow_radius".into(), json!({ "hint": hint }));
+    }
+
+    patches
+}
+
+fn format_branch_direction_hint(axis_dir: [f64; 3], angle_deg: f64, is_tee: bool) -> String {
+    let (cur_dir, _, _) = orthonormal_frame(axis_dir, angle_deg);
+    let (dir_0, _, _) = orthonormal_frame(axis_dir, 0.0);
+    let (dir_90, _, _) = orthonormal_frame(axis_dir, 90.0);
+    let (dir_180, _, _) = orthonormal_frame(axis_dir, 180.0);
+    let (dir_m90, _, _) = orthonormal_frame(axis_dir, -90.0);
+    if is_tee {
+        tr_dlg!(
+            format!(
+                "티(T) 분기구 방향({angle_deg:.0}°): {} | 기준 0°={} · 90°={} · 180°={} · -90°={}",
+                describe_world_dir(cur_dir),
+                describe_world_dir(dir_0),
+                describe_world_dir(dir_90),
+                describe_world_dir(dir_180),
+                describe_world_dir(dir_m90),
+            ),
+            format!(
+                "Tee branch dir ({angle_deg:.0}°): {} | Ref 0°={} · 90°={} · 180°={} · -90°={}",
+                describe_world_dir(cur_dir),
+                describe_world_dir(dir_0),
+                describe_world_dir(dir_90),
+                describe_world_dir(dir_180),
+                describe_world_dir(dir_m90),
+            )
+        )
+    } else {
+        tr_dlg!(
+            format!(
+                "꺾임/분기 방향({angle_deg:.0}°): {} | 기준 0°={} · 90°={} · 180°={} · -90°={}",
+                describe_world_dir(cur_dir),
+                describe_world_dir(dir_0),
+                describe_world_dir(dir_90),
+                describe_world_dir(dir_180),
+                describe_world_dir(dir_m90),
+            ),
+            format!(
+                "Bend/branch dir ({angle_deg:.0}°): {} | Ref 0°={} · 90°={} · 180°={} · -90°={}",
+                describe_world_dir(cur_dir),
+                describe_world_dir(dir_0),
+                describe_world_dir(dir_90),
+                describe_world_dir(dir_180),
+                describe_world_dir(dir_m90),
+            )
+        )
+    }
+}
+
+fn build_extend_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
+    let mut patches = Map::new();
+    let Some(sel) = p.path_selection.as_ref().filter(|v| !v.is_empty()) else {
+        patches.insert(
+            "path_selection".into(),
+            json!({
+                "hint": tr_dlg!(
+                    "기존 파이프 원통 외벽을 선택하면 규격 티(T) 피팅을 자동 삽입하고, 끝단면/모서리를 선택하면 직관·엘보·티·리듀서·캡을 이어 붙입니다.",
+                    "Pick a pipe cylinder wall to insert a standard Tee fitting, or a pipe end face/rim to attach pipe, elbow, Tee, reducer, or cap."
+                )
+            }),
+        );
+        return patches;
+    };
+
+    let Ok(targets) = resolve_pipe_targets(&sel[..1], "path_selection") else {
+        return patches;
+    };
+    let Some(first) = targets.into_iter().next() else {
+        return patches;
+    };
+
+    let std = parse_standard(&p.standard).unwrap_or(Standard::Ks);
+    let auto_dn = p.auto_detect_dn.unwrap_or(true);
+    let fallback_dn = parse_dn("dn", &p.dn, "50").unwrap_or(50);
+    let ext_type = p.extend_type.as_deref().unwrap_or("straight");
+    let angle_deg = p.bend_angle_deg.unwrap_or(0.0);
+    let req_joint = p.joint_mode.as_deref().unwrap_or("auto");
+
+    match first {
+        PipePickTarget::PipeCylinder {
+            axis_dir,
+            detected_diameter_mm,
+            seg_start,
+            seg_end,
+            ..
+        } => {
+            let main_dn = if auto_dn {
+                detect_dn_from_diameter(std, detected_diameter_mm)
+                    .map(|(d, _)| d)
+                    .unwrap_or(fallback_dn)
+            } else {
+                fallback_dn
+            };
+            let branch_dn = match p.branch_dn.as_deref() {
+                None | Some("") | Some("same") => main_dn,
+                Some(_) => parse_dn("branch_dn", &p.branch_dn, &main_dn.to_string()).unwrap_or(main_dn),
+            };
+            let main_od = find_pipe_default(std, main_dn)
+                .map(|s| s.od)
+                .unwrap_or(detected_diameter_mm);
+            let seg_len = dist3(seg_start, seg_end);
+            let c_run = find_fitting(main_dn)
+                .map(|f| f.tee_c)
+                .unwrap_or((main_od * 1.05).max(25.0));
+            let m_br = tee_branch_m(main_dn, branch_dn, main_od);
+            let is_tee = ext_type != "branch_tap";
+            let mut sel_hint = if is_tee {
+                let tag = if branch_dn == main_dn {
+                    format!("DN{main_dn}")
+                } else {
+                    format!("DN{main_dn}×DN{branch_dn}")
+                };
+                tr_dlg!(
+                    format!(
+                        "감지: 본관 DN{main_dn} (Ø{detected_diameter_mm:.1}mm, 구간 {seg_len:.0}mm) → 규격 티 {tag} (전장 2C={:.0}mm · 분기 M={m_br:.0}mm)",
+                        2.0 * c_run
+                    ),
+                    format!(
+                        "Detected: Main DN{main_dn} (Ø{detected_diameter_mm:.1}mm, span {seg_len:.0}mm) → Std Tee {tag} (2C={:.0}mm · M={m_br:.0}mm)",
+                        2.0 * c_run
+                    )
+                )
+            } else {
+                tr_dlg!(
+                    format!("감지: 본관 DN{main_dn} (Ø{detected_diameter_mm:.1}mm, 구간 {seg_len:.0}mm) → 외벽 90° 분기 지관 DN{branch_dn}"),
+                    format!("Detected: Main DN{main_dn} (Ø{detected_diameter_mm:.1}mm, span {seg_len:.0}mm) → 90° Branch Tap DN{branch_dn}")
+                )
+            };
+            if is_tee && p.cut_existing_pipe.unwrap_or(true) && seg_len <= 2.0 * c_run + 6.0 {
+                sel_hint.push_str(&tr_dlg!(
+                    format!(" | ⚠ 구간({seg_len:.0}mm) < 티 전장({:.0}mm) 절단 생략", 2.0 * c_run),
+                    format!(" | ⚠ Span ({seg_len:.0}mm) < Tee 2C ({:.0}mm), cut skipped", 2.0 * c_run)
+                ));
+            }
+            patches.insert("path_selection".into(), json!({ "hint": sel_hint }));
+            patches.insert(
+                "bend_angle_deg".into(),
+                json!({ "hint": format_branch_direction_hint(axis_dir, angle_deg, is_tee) }),
+            );
+            if is_tee {
+                let eff_j = match req_joint {
+                    "none" | "off" => "none",
+                    "rigid" | "fixed" => "rigid",
+                    _ => "cylindrical",
+                };
+                let j_hint = match eff_j {
+                    "cylindrical" => tr_dlg!(
+                        "★ 실행 후 3D 뷰포트에서 티(T)+분기 지관·플랜지 일체를 배관 축 드래그 이동 및 360° 회전 가능!",
+                        "★ Drag Tee (+branch pipe & flange together) in 3D viewport to slide along main pipe & spin 360°!"
+                    ),
+                    "rigid" => tr_dlg!(
+                        "✓ 본관과 강체 조인트로 고정 연결합니다.",
+                        "✓ Locks Tee to main pipe with a rigid joint."
+                    ),
+                    _ => tr_dlg!(
+                        "조인트 없이 정적 고정 부품으로 배치합니다.",
+                        "Places static grounded Tee without assembly joints."
+                    ),
+                };
+                patches.insert("joint_mode".into(), json!({ "hint": j_hint }));
+            }
+        }
+        PipePickTarget::PipeEnd {
+            outward_normal,
+            detected_diameter_mm,
+            ..
+        } => {
+            let dn = if auto_dn {
+                detected_diameter_mm
+                    .and_then(|d| detect_dn_from_diameter(std, d).map(|(dn, _)| dn))
+                    .unwrap_or(fallback_dn)
+            } else {
+                fallback_dn
+            };
+            let fit = find_fitting(dn);
+            let lr = fit.map(|f| f.lr_radius).unwrap_or((dn as f64 * 1.5).max(15.0));
+            let sr = fit
+                .and_then(|f| f.sr_radius)
+                .unwrap_or((dn as f64).max(12.0));
+            let c_run = fit.map(|f| f.tee_c).unwrap_or((dn as f64 * 1.2).max(25.0));
+            let d_lbl = detected_diameter_mm
+                .map(|d| format!("Ø{d:.1}mm"))
+                .unwrap_or_else(|| format!("DN{dn}"));
+            patches.insert(
+                "path_selection".into(),
+                json!({
+                    "hint": tr_dlg!(
+                        format!("감지: 파이프 끝단 DN{dn} ({d_lbl}) | 티 전장 2C={:.0}mm · 엘보 LR={lr:.1}mm / SR={sr:.1}mm", 2.0 * c_run),
+                        format!("Detected: Pipe end DN{dn} ({d_lbl}) | Tee 2C={:.0}mm · Elbow LR={lr:.1}mm / SR={sr:.1}mm", 2.0 * c_run)
+                    )
+                }),
+            );
+            patches.insert(
+                "elbow_radius".into(),
+                json!({
+                    "hint": tr_dlg!(
+                        format!("DN{dn} 기준: 1.5D LR = {lr:.1}mm · 1.0D SR = {sr:.1}mm · 사용자 지정 R(mm) 입력 가능"),
+                        format!("DN{dn} radii: 1.5D LR = {lr:.1}mm · 1.0D SR = {sr:.1}mm · or enter custom R (mm)")
+                    )
+                }),
+            );
+            patches.insert(
+                "bend_angle_deg".into(),
+                json!({ "hint": format_branch_direction_hint(outward_normal, angle_deg, ext_type == "tee") }),
+            );
+            if ext_type == "tee" {
+                patches.insert(
+                    "joint_mode".into(),
+                    json!({ "hint": format_joint_mode_hint(req_joint, false, true, false) }),
+                );
+            }
+        }
+        PipePickTarget::Path(_) => {}
+    }
+
+    patches
+}
+
 /// `dialog-provider.update-fields` 진입점.
 /// 읽기 전용으로 빠르게 힌트 패치만 반환하며 어떤 오류에서도 대화상자를 막지 않도록 `{}`로 안전 폴백합니다.
 pub fn handle_update_fields(entry: &str, values_json: &str) -> Result<String, PluginError> {
@@ -928,9 +1190,11 @@ pub fn handle_update_fields(entry: &str, values_json: &str) -> Result<String, Pl
         return Ok("{}".to_string());
     };
     let patches = match entry {
+        "route-pipe" => build_route_pipe_patches(&p),
         "insert-valve" => build_valve_patches(&p),
         "attach-flange" => build_flange_patches(&p),
         "edit-pipe" => build_edit_pipe_patches(&p),
+        "extend-pipe" => build_extend_pipe_patches(&p),
         _ => Map::new(),
     };
     Ok(Value::Object(patches).to_string())
