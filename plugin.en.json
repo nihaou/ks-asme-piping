@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.5.3",
+ "version": "0.6.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "KS/ASME piping & steel plugin: sketch/3D-edge routing, pipe end/mid-pipe flange & batch valve insert (auto-cut), pipe extend & 90° branch tap, PBR materials & live BOM.",
+ "description": "KS/ASME piping & steel plugin: 3-axis associative 3D edge routing, viewport-draggable cylindrical-joint valves & flanges, pipe extensions/taps, structural steel paths, PBR materials, and live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -476,6 +476,29 @@
      "edge"
     ]
    }
+  },
+  "joint_mode_opt": {
+   "type": "string",
+   "title": "Assembly Joint / Viewport Drag",
+   "oneOf": [
+    {
+     "const": "auto",
+     "title": "Auto (Mid-pipe: Viewport Drag & 360° Spin / End: Rigid Follow)"
+    },
+    {
+     "const": "cylindrical",
+     "title": "Cylindrical Joint (Live Viewport Slide & 360° Spin)"
+    },
+    {
+     "const": "rigid",
+     "title": "Rigid Joint (Follows Pipe / Guide Body Resize)"
+    },
+    {
+     "const": "none",
+     "title": "None (Static Grounded)"
+    }
+   ],
+   "default": "auto"
   }
  },
  "runtime": {
@@ -1319,7 +1342,8 @@
       }
      },
      "x-solidcraft-icon": "icons/route_pipe.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "Create Pipe Route"
     }
    },
    {
@@ -1362,8 +1386,16 @@
          "title": "Click Point (Mid-Pipe Insert on Cylinder)"
         },
         {
+         "const": "quarter_25",
+         "title": "1/4 Point (25%)"
+        },
+        {
          "const": "mid",
          "title": "Segment Midpoint (t=0.5)"
+        },
+        {
+         "const": "quarter_75",
+         "title": "3/4 Point (75%)"
         },
         {
          "const": "end",
@@ -1408,6 +1440,9 @@
        "maximum": 2000,
        "default": 0,
        "unit": "mm"
+      },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt"
       },
       "flip_direction": {
        "type": "boolean",
@@ -1508,7 +1543,8 @@
       }
      },
      "x-solidcraft-icon": "icons/attach_flange.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "Attach Flange"
     },
     "dialog_hook": true
    },
@@ -1584,8 +1620,16 @@
          "title": "Click Point (Pipe Cylinder)"
         },
         {
+         "const": "quarter_25",
+         "title": "1/4 Point (25%)"
+        },
+        {
          "const": "mid",
          "title": "Segment Midpoint (t=0.5)"
+        },
+        {
+         "const": "quarter_75",
+         "title": "3/4 Point (75%)"
         },
         {
          "const": "start",
@@ -1697,6 +1741,9 @@
        "maximum": 360,
        "default": 0
       },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt"
+      },
       "auto_detect_dn": {
        "type": "boolean",
        "title": "Auto-detect DN from Pipe OD",
@@ -1743,7 +1790,8 @@
       }
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "Insert Valve"
     },
     "dialog_hook": true
    },
@@ -2085,7 +2133,8 @@
        "$ref": "#/$defs/part_source_opt",
        "title": "Part Source Mode"
       }
-     }
+     },
+     "x-solidcraft-submit-label": "Extend / Tap Pipe"
     }
    },
    {
@@ -3058,7 +3107,8 @@
       "category"
      ],
      "x-solidcraft-icon": "icons/piping.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "Generate Part"
     }
    },
    {
@@ -3127,7 +3177,10 @@
    "sketch.line",
    "sketch.arc.center_point",
    "sketch.inspect",
-   "timeline.delete"
+   "timeline.delete",
+   "sketch.constraint.collinear",
+   "joint.as_built",
+   "joint.rigid_group"
   ],
   "limits": {
    "fuel": 50000000000,

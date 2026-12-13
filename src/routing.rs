@@ -35,9 +35,10 @@ macro_rules! tr_r {
     }};
 }
 
-/// 플랜지 사이(`gasket_gap`)에 실물 PTFE/EPDM 링 가스켓 컴포넌트를 생성합니다.
+/// 플랜지 사이에 실물 PTFE/EPDM 링 가스켓 컴포넌트를 생성하고 `(body_name, occ_id)`를 반환합니다.
+/// `grounded == false`이면 밸브·상대 플랜지와 함께 `joint.rigid_group`으로 묶여 일체로 이동합니다.
 #[allow(clippy::too_many_arguments)]
-pub fn create_ring_gasket(
+pub fn create_ring_gasket_placed(
     std: Standard,
     rating: &str,
     dn: u16,
@@ -47,8 +48,9 @@ pub fn create_ring_gasket(
     center_axial_offset: f64,
     thickness: f64,
     label_prefix: &str,
+    grounded: bool,
     lib_ctx: &mut PipingLibraryContext,
-) -> Result<Option<String>, PluginError> {
+) -> Result<Option<(String, Option<u64>)>, PluginError> {
     if thickness < 0.3 {
         return Ok(None);
     }
@@ -70,7 +72,7 @@ pub fn create_ring_gasket(
     let start_orig = add3(a_orig, scale3(a_norm, center_axial_offset - thickness * 0.5));
     let cut_orig = add3(a_orig, scale3(a_norm, center_axial_offset - thickness * 0.5 - 1.0));
 
-    let comp_id = lib_ctx.begin_parametric_component_with_bom(
+    let comp_occ = lib_ctx.begin_parametric_component_with_bom_opts(
         &body_name,
         &pn,
         &desc,
@@ -78,7 +80,10 @@ pub fn create_ring_gasket(
         cat_name,
         Some(MaterialPreset::GasketPtfe.material_name()),
         None,
+        grounded,
     )?;
+    let comp_id = comp_occ.map(|(cid, _)| cid);
+    let occ_id = comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
     create_sketch_on_normal(start_orig, a_norm, &format!("{body_name} OutSk"))?;
     run_cmd(
@@ -123,7 +128,7 @@ pub fn create_ring_gasket(
 
     lib_ctx.apply_preset_material_to_body(&actual_body, MaterialPreset::GasketPtfe)?;
     lib_ctx.finish_parametric_component(comp_id);
-    Ok(Some(actual_body))
+    Ok(Some((actual_body, occ_id)))
 }
 
 /// 기존 파이프(`target_pipe_body`)의 지정 중심(`cut_center`)과 축(`cut_axis`)을 따라

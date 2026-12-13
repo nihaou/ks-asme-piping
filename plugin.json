@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.5.3",
+ "version": "0.6.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "스케치·3D 모서리 배관 라우팅, 파이프 끝단·중간 플랜지/밸브 일괄 삽입(자동 절단), 끝단 연장·외벽 분기(Tap), 경로 형강, PBR 재질 및 실시간 BOM 합산을 지원하는 KS/ASME 플러그인입니다.",
+ "description": "스케치·3축 연동 3D 모서리 배관 라우팅, 뷰포트 드래그·360° 회전 조인트 밸브/플랜지 삽입, 끝단 연장·분기(Tap), 경로 형강, PBR 재질 및 실시간 BOM 합산을 지원하는 KS/ASME 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -476,6 +476,29 @@
      "edge"
     ]
    }
+  },
+  "joint_mode_opt": {
+   "type": "string",
+   "title": "조인트 연동 / 뷰포트 드래그",
+   "oneOf": [
+    {
+     "const": "auto",
+     "title": "자동 (중간 삽입: 뷰포트 드래그·360° 회전 / 끝단: 강체 추적)"
+    },
+    {
+     "const": "cylindrical",
+     "title": "원통 조인트 (뷰포트 직접 드래그 이동·360° 회전)"
+    },
+    {
+     "const": "rigid",
+     "title": "강체 조인트 (배관·가이드 바디 크기 수정 자동 추적)"
+    },
+    {
+     "const": "none",
+     "title": "조인트 없음 (정적 고정)"
+    }
+   ],
+   "default": "auto"
   }
  },
  "runtime": {
@@ -1319,7 +1342,8 @@
       }
      },
      "x-solidcraft-icon": "icons/route_pipe.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "배관 라우팅 생성"
     }
    },
    {
@@ -1362,8 +1386,16 @@
          "title": "클릭 위치 (파이프 원통면 클릭 지점 중간 삽입)"
         },
         {
+         "const": "quarter_25",
+         "title": "1/4 지점 (t=0.25)"
+        },
+        {
          "const": "mid",
          "title": "구간 정중앙 (t=0.5)"
+        },
+        {
+         "const": "quarter_75",
+         "title": "3/4 지점 (t=0.75)"
         },
         {
          "const": "end",
@@ -1408,6 +1440,9 @@
        "maximum": 2000,
        "default": 0,
        "unit": "mm"
+      },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt"
       },
       "flip_direction": {
        "type": "boolean",
@@ -1508,7 +1543,8 @@
       }
      },
      "x-solidcraft-icon": "icons/attach_flange.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "플랜지 부착"
     },
     "dialog_hook": true
    },
@@ -1584,8 +1620,16 @@
          "title": "클릭 위치 (파이프 원통면 클릭 지점)"
         },
         {
+         "const": "quarter_25",
+         "title": "1/4 지점 (t=0.25)"
+        },
+        {
          "const": "mid",
          "title": "구간 정중앙 (t=0.5)"
+        },
+        {
+         "const": "quarter_75",
+         "title": "3/4 지점 (t=0.75)"
         },
         {
          "const": "start",
@@ -1697,6 +1741,9 @@
        "maximum": 360,
        "default": 0
       },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt"
+      },
       "auto_detect_dn": {
        "type": "boolean",
        "title": "선택 파이프 외경으로 DN 자동 감지",
@@ -1743,7 +1790,8 @@
       }
      },
      "x-solidcraft-icon": "icons/insert_valve.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "밸브 삽입"
     },
     "dialog_hook": true
    },
@@ -2085,7 +2133,8 @@
        "$ref": "#/$defs/part_source_opt",
        "title": "부품 생성 방식"
       }
-     }
+     },
+     "x-solidcraft-submit-label": "배관 연장·분기"
     }
    },
    {
@@ -3058,7 +3107,8 @@
       "category"
      ],
      "x-solidcraft-icon": "icons/piping.svg",
-     "x-solidcraft-sections": "collapsible"
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "부품 생성"
     }
    },
    {
@@ -3127,7 +3177,10 @@
    "sketch.line",
    "sketch.arc.center_point",
    "sketch.inspect",
-   "timeline.delete"
+   "timeline.delete",
+   "sketch.constraint.collinear",
+   "joint.as_built",
+   "joint.rigid_group"
   ],
   "limits": {
    "fuel": 50000000000,

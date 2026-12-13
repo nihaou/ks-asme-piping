@@ -69,6 +69,12 @@ pub struct PlacedItem {
     pub name: String,
 }
 
+impl PlacedItem {
+    pub fn occ_id(&self) -> Option<u64> {
+        self.path.last().copied().filter(|&id| id > 0)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct LibraryStats {
     pub family_hits: usize,
@@ -619,6 +625,16 @@ impl PipingLibraryContext {
     }
 
     pub fn begin_parametric_component(&mut self, name: &str) -> Result<Option<u64>, PluginError> {
+        Ok(self.begin_parametric_component_opts(name, true)?.map(|(cid, _)| cid))
+    }
+
+    /// `Piping_Library` 서브어셈블리 아래 파라메트릭 컴포넌트를 생성하고 `(comp_id, occ_id)`를 반환합니다.
+    /// `grounded == false`로 생성하면 `joint.as_built` / `joint.rigid_group`으로 배관과 연동·뷰포트 드래그할 수 있습니다.
+    pub fn begin_parametric_component_opts(
+        &mut self,
+        name: &str,
+        grounded: bool,
+    ) -> Result<Option<(u64, u64)>, PluginError> {
         if self.is_preview {
             return Ok(None);
         }
@@ -628,7 +644,7 @@ impl PipingLibraryContext {
             json!({
                 "name": name,
                 "parent": subasm.comp_id,
-                "grounded": true,
+                "grounded": grounded,
                 "activate": true,
             }),
         )?;
@@ -636,11 +652,15 @@ impl PipingLibraryContext {
             .get("component")
             .and_then(|v| v.as_u64())
             .or_else(|| created.get("id").and_then(|v| v.as_u64()));
+        let occ_id = created
+            .get("occurrence")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         if let Some(cid) = comp_id {
             apply_piping_bom_metadata(cid, name, None, None, self.material_name());
         }
         self.stats.parametric_subcomps += 1;
-        Ok(comp_id)
+        Ok(comp_id.map(|cid| (cid, occ_id)))
     }
 
     /// 표준 규격 품번(`part_number`)을 명시 지정해 동일 규격 부품(예: 양단 플랜지, 가스켓, 동일 밸브)이
@@ -656,6 +676,33 @@ impl PipingLibraryContext {
         material_override: Option<&str>,
         bolt_spec: Option<&str>,
     ) -> Result<Option<u64>, PluginError> {
+        Ok(self
+            .begin_parametric_component_with_bom_opts(
+                comp_name,
+                part_number,
+                description,
+                standard,
+                category,
+                material_override,
+                bolt_spec,
+                true,
+            )?
+            .map(|(cid, _)| cid))
+    }
+
+    /// `begin_parametric_component_with_bom`의 확장판: `grounded` 여부를 지정하고 `(comp_id, occ_id)`를 반환합니다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_parametric_component_with_bom_opts(
+        &mut self,
+        comp_name: &str,
+        part_number: &str,
+        description: &str,
+        standard: &str,
+        category: &str,
+        material_override: Option<&str>,
+        bolt_spec: Option<&str>,
+        grounded: bool,
+    ) -> Result<Option<(u64, u64)>, PluginError> {
         if self.is_preview {
             return Ok(None);
         }
@@ -665,7 +712,7 @@ impl PipingLibraryContext {
             json!({
                 "name": comp_name,
                 "parent": subasm.comp_id,
-                "grounded": true,
+                "grounded": grounded,
                 "activate": true,
             }),
         )?;
@@ -673,6 +720,10 @@ impl PipingLibraryContext {
             .get("component")
             .and_then(|v| v.as_u64())
             .or_else(|| created.get("id").and_then(|v| v.as_u64()));
+        let occ_id = created
+            .get("occurrence")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         if let Some(cid) = comp_id {
             let mut props = json!({
                 "standard": standard,
@@ -697,7 +748,7 @@ impl PipingLibraryContext {
             );
         }
         self.stats.parametric_subcomps += 1;
-        Ok(comp_id)
+        Ok(comp_id.map(|cid| (cid, occ_id)))
     }
 
     pub fn finish_parametric_component(&mut self, comp_id: Option<u64>) {
@@ -706,6 +757,227 @@ impl PipingLibraryContext {
                 self.stats.hidden_histories += 1;
             }
             let _ = run_cmd("component.activate", json!({ "component": 0 }));
+        }
+    }
+}
+
+/// 지정 바디(`body_name`)가 소속된 컴포넌트의 인스턴스(occurrence) ID를 조회합니다.
+/// 루트 컴포넌트(`id == 0`) 직속 바디이면 `0`을 반환합니다 (`joint.as_built`에서 루트 기준점 역할).
+pub fn find_occurrence_for_body(body_name: &str) -> u64 {
+    let Ok(list) = run_cmd("component.list", json!({})) else {
+        return 0;
+    };
+    let Some(comps) = list.get("components").and_then(|v| v.as_array()) else {
+        return 0;
+    };
+    let mut owner_comp_id: Option<u64> = None;
+    for comp in comps {
+        if let Some(bodies) = comp.get("bodies").and_then(|v| v.as_array()) {
+            if bodies.iter().any(|b| b.as_str() == Some(body_name)) {
+                owner_comp_id = comp.get("id").and_then(|v| v.as_u64());
+                break;
+            }
+        }
+    }
+    let Some(cid) = owner_comp_id else {
+        return 0;
+    };
+    if cid == 0 {
+        return 0;
+    }
+    for comp in comps {
+        if let Some(children) = comp.get("children").and_then(|v| v.as_array()) {
+            for ch in children {
+                if ch.get("component").and_then(|v| v.as_u64()) == Some(cid) {
+                    if let Some(oid) = ch.get("id").and_then(|v| v.as_u64()) {
+                        return oid;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+/// 파이프 바디(`body_name`)에서 지정 끝단 중심(`expected_center`)에 가장 가까운 평면 끝단 면의
+/// 대표 점(`face.point`)을 찾아 `joint.as_built`의 `face` 앵커로 반환합니다.
+pub fn find_pipe_end_face_point(
+    body_name: &str,
+    expected_center: [f64; 3],
+    expected_normal_hint: Option<[f64; 3]>,
+) -> Option<[f64; 3]> {
+    let res = run_cmd("model.faces", json!({ "body": body_name })).ok()?;
+    let faces = res.get("faces")?.as_array()?;
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for f in faces {
+        if f.get("surface_type").and_then(|v| v.as_str()) != Some("plane") {
+            continue;
+        }
+        let Some(c_arr) = f.get("centroid").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let Some(p_arr) = f.get("point").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        if c_arr.len() < 3 || p_arr.len() < 3 {
+            continue;
+        }
+        let centroid = [
+            c_arr[0].as_f64().unwrap_or(0.0),
+            c_arr[1].as_f64().unwrap_or(0.0),
+            c_arr[2].as_f64().unwrap_or(0.0),
+        ];
+        let point = [
+            p_arr[0].as_f64().unwrap_or(0.0),
+            p_arr[1].as_f64().unwrap_or(0.0),
+            p_arr[2].as_f64().unwrap_or(0.0),
+        ];
+        if let Some(hint) = expected_normal_hint {
+            if let Some(n_arr) = f.get("plane_normal").and_then(|v| v.as_array()) {
+                if n_arr.len() >= 3 {
+                    let n = [
+                        n_arr[0].as_f64().unwrap_or(0.0),
+                        n_arr[1].as_f64().unwrap_or(0.0),
+                        n_arr[2].as_f64().unwrap_or(0.0),
+                    ];
+                    if crate::path::dot3(n, hint).abs() < 0.85 {
+                        continue;
+                    }
+                }
+            }
+        }
+        let d = crate::path::dist3(centroid, expected_center);
+        if d <= 25.0 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+            best = Some((d, point));
+        }
+    }
+    best.map(|(_, pt)| pt)
+}
+
+/// 파이프 끝단 평면(`face_point`)을 추적하는 강체 조인트(`joint.as_built` rigid)를 생성합니다.
+/// 가이드 바디나 파이프 크기가 변하면 연결된 플랜지/밸브도 끝단 면을 따라 자동으로 이동합니다.
+pub fn create_rigid_joint_on_face(
+    a_occ: u64,
+    b_occ: u64,
+    face_point: Option<[f64; 3]>,
+    fallback_origin: [f64; 3],
+    fallback_axis: [f64; 3],
+    name: &str,
+) -> bool {
+    if b_occ == 0 || a_occ == b_occ {
+        return false;
+    }
+    let at = if let Some(fp) = face_point {
+        if a_occ > 0 {
+            json!({ "occurrence": a_occ, "face": [fp[0], fp[1], fp[2]] })
+        } else {
+            json!({ "face": [fp[0], fp[1], fp[2]] })
+        }
+    } else {
+        json!({
+            "occurrence": b_occ,
+            "point": [fallback_origin[0], fallback_origin[1], fallback_origin[2]],
+            "z": [fallback_axis[0], fallback_axis[1], fallback_axis[2]]
+        })
+    };
+    match run_cmd(
+        "joint.as_built",
+        json!({
+            "type": "rigid",
+            "name": name,
+            "quiet": true,
+            "a": a_occ,
+            "b": b_occ,
+            "at": at
+        }),
+    ) {
+        Ok(_) => true,
+        Err(e) => {
+            log::log(
+                Level::Warn,
+                &tr_lib!(
+                    format!("강체 조인트({name}) 생성 생략: {e:?}"),
+                    format!("Skipped rigid joint ({name}): {e:?}")
+                ),
+            );
+            false
+        }
+    }
+}
+
+/// 배관 축(`axis_z`)을 따라 뷰포트에서 직접 드래그 이동 및 360° 회전이 가능한
+/// 원통 조인트(`joint.as_built` cylindrical)를 생성합니다.
+pub fn create_cylindrical_joint_along_axis(
+    a_occ: u64,
+    b_occ: u64,
+    origin: [f64; 3],
+    axis_z: [f64; 3],
+    slide_limits: Option<(f64, f64)>,
+    name: &str,
+) -> bool {
+    if b_occ == 0 || a_occ == b_occ {
+        return false;
+    }
+    let at_occ = if a_occ > 0 { a_occ } else { b_occ };
+    let mut params = json!({
+        "type": "cylindrical",
+        "name": name,
+        "quiet": true,
+        "a": a_occ,
+        "b": b_occ,
+        "at": {
+            "occurrence": at_occ,
+            "point": [origin[0], origin[1], origin[2]],
+            "z": [axis_z[0], axis_z[1], axis_z[2]]
+        }
+    });
+    if let Some((min_s, max_s)) = slide_limits {
+        let lo = min_s.min(0.0);
+        let hi = max_s.max(0.0);
+        if (hi - lo) >= 1.0 {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("limits".into(), json!([Value::Null, [lo, hi]]));
+            }
+        }
+    }
+    match run_cmd("joint.as_built", params) {
+        Ok(_) => true,
+        Err(e) => {
+            log::log(
+                Level::Warn,
+                &tr_lib!(
+                    format!("원통 조인트({name}) 생성 생략: {e:?}"),
+                    format!("Skipped cylindrical joint ({name}): {e:?}")
+                ),
+            );
+            false
+        }
+    }
+}
+
+/// 밸브 본체 + 양쪽 상대 플랜지 + 가스켓을 하나의 강체 그룹(`joint.rigid_group`)으로 묶어
+/// 뷰포트에서 밸브를 드래그/회전할 때 연결 부품이 한 덩어리로 함께 움직이도록 합니다.
+pub fn create_rigid_group(occurrences: &[u64]) -> bool {
+    let mut unique: Vec<u64> = Vec::new();
+    for &occ in occurrences {
+        if occ > 0 && !unique.contains(&occ) {
+            unique.push(occ);
+        }
+    }
+    if unique.len() < 2 {
+        return false;
+    }
+    match run_cmd("joint.rigid_group", json!({ "occurrences": unique })) {
+        Ok(_) => true,
+        Err(e) => {
+            log::log(
+                Level::Warn,
+                &tr_lib!(
+                    format!("강체 그룹(joint.rigid_group) 묶기 생략: {e:?}"),
+                    format!("Skipped joint.rigid_group: {e:?}")
+                ),
+            );
+            false
         }
     }
 }

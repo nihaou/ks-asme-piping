@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::craft::plugin::types::PluginError;
 use crate::path::{
-    dist3, dot3, resolve_pipe_targets, sub3, PipePickTarget, ResolvedPath,
+    dist3, dot3, orthonormal_frame, resolve_pipe_targets, sub3, PipePickTarget, ResolvedPath,
 };
 use crate::specs::{detect_dn_from_diameter, find_flange, find_valve, Standard};
 use crate::{parse_dn, parse_standard, run_cmd, UnifiedParams};
@@ -85,6 +85,8 @@ pub fn evaluate_segment_placement(
         "start" => 0.0,
         "end" => seg_len,
         "mid" => seg_len * 0.5,
+        "quarter_25" => seg_len * 0.25,
+        "quarter_75" => seg_len * 0.75,
         "custom_t" => seg_len * custom_t_ratio.clamp(0.0, 1.0),
         _ => t_click,
     };
@@ -161,6 +163,117 @@ fn format_offset_hint(pl: &SegmentPlacement, should_cut: bool, cut_span: f64) ->
         ));
     }
     s
+}
+
+fn describe_world_dir(v: [f64; 3]) -> String {
+    let ax = v[0].abs();
+    let ay = v[1].abs();
+    let az = v[2].abs();
+    if az >= 0.96 {
+        if v[2] >= 0.0 {
+            tr_dlg!("+Z (위쪽)", "+Z (Up)").to_string()
+        } else {
+            tr_dlg!("-Z (아래쪽)", "-Z (Down)").to_string()
+        }
+    } else if ax >= 0.96 {
+        if v[0] >= 0.0 {
+            tr_dlg!("+X (우측)", "+X (Right)").to_string()
+        } else {
+            tr_dlg!("-X (좌측)", "-X (Left)").to_string()
+        }
+    } else if ay >= 0.96 {
+        if v[1] >= 0.0 {
+            tr_dlg!("+Y (뒤쪽)", "+Y (Back)").to_string()
+        } else {
+            tr_dlg!("-Y (앞쪽)", "-Y (Front)").to_string()
+        }
+    } else {
+        let mut parts: Vec<&str> = Vec::new();
+        if ax >= 0.25 {
+            parts.push(if v[0] >= 0.0 { "+X" } else { "-X" });
+        }
+        if ay >= 0.25 {
+            parts.push(if v[1] >= 0.0 { "+Y" } else { "-Y" });
+        }
+        if az >= 0.25 {
+            parts.push(if v[2] >= 0.0 { "+Z" } else { "-Z" });
+        }
+        let tag = if parts.is_empty() {
+            "3D".to_string()
+        } else {
+            parts.join("/")
+        };
+        format!("{tag} ({:.2}, {:.2}, {:.2})", v[0], v[1], v[2])
+    }
+}
+
+fn format_stem_direction_hint(axis_dir: [f64; 3], stem_angle_deg: f64) -> String {
+    let (cur_dir, _, _) = orthonormal_frame(axis_dir, stem_angle_deg);
+    let (dir_0, _, _) = orthonormal_frame(axis_dir, 0.0);
+    let (dir_90, _, _) = orthonormal_frame(axis_dir, 90.0);
+    let (dir_180, _, _) = orthonormal_frame(axis_dir, 180.0);
+    let (dir_m90, _, _) = orthonormal_frame(axis_dir, -90.0);
+    tr_dlg!(
+        format!(
+            "현재 핸드휠/레버 방향({stem_angle_deg:.0}°): {} | 기준 0°={} · 90°={} · 180°={} · -90°={}",
+            describe_world_dir(cur_dir),
+            describe_world_dir(dir_0),
+            describe_world_dir(dir_90),
+            describe_world_dir(dir_180),
+            describe_world_dir(dir_m90),
+        ),
+        format!(
+            "Handwheel/lever dir ({stem_angle_deg:.0}°): {} | Ref 0°={} · 90°={} · 180°={} · -90°={}",
+            describe_world_dir(cur_dir),
+            describe_world_dir(dir_0),
+            describe_world_dir(dir_90),
+            describe_world_dir(dir_180),
+            describe_world_dir(dir_m90),
+        )
+    )
+}
+
+fn format_joint_mode_hint(req_mode: &str, is_valve: bool, is_pipe_end: bool, should_cut: bool) -> String {
+    let eff = match req_mode {
+        "cylindrical" | "drag" => "cylindrical",
+        "rigid" | "fixed" => "rigid",
+        "none" | "off" => "none",
+        _ => {
+            if is_pipe_end {
+                "rigid"
+            } else {
+                "cylindrical"
+            }
+        }
+    };
+    match eff {
+        "cylindrical" => {
+            if is_valve && should_cut {
+                tr_dlg!(
+                    "★ 실행 후 3D 뷰포트에서 밸브(+상대 플랜지 일체)를 직접 드래그해 이동·360° 회전 가능! (위치 자유 탐색 시 '파이프 절단=절단 안 함' 권장)",
+                    "★ Drag valve (+mating flanges together) directly in 3D viewport to slide & spin 360°! (Use 'No Cut' to explore positions freely)"
+                ).to_string()
+            } else if is_valve {
+                tr_dlg!(
+                    "★ 실행 후 3D 뷰포트에서 밸브(+상대 플랜지 일체)를 직접 드래그해 배관 축 이동 및 핸드휠 360° 회전 가능!",
+                    "★ Drag valve (+mating flanges together) directly in 3D viewport to slide along pipe & spin handwheel 360°!"
+                ).to_string()
+            } else {
+                tr_dlg!(
+                    "★ 실행 후 3D 뷰포트에서 플랜지(+맞댐쌍·가스켓 일체)를 직접 드래그해 배관 축 이동·회전 가능!",
+                    "★ Drag flange (+mating pair & gasket together) directly in 3D viewport to slide & rotate along pipe!"
+                ).to_string()
+            }
+        }
+        "rigid" => tr_dlg!(
+            "✓ 배관 끝단면 강체 조인트 — 가이드 바디/배관 크기 수정 시 자동으로 함께 이동합니다.",
+            "✓ Rigid joint to pipe end face — follows automatically when guide body or pipe resizes."
+        ).to_string(),
+        _ => tr_dlg!(
+            "조인트 없이 정적 고정 부품으로 배치합니다.",
+            "Places static grounded parts without assembly joints."
+        ).to_string(),
+    }
 }
 
 fn format_ratio_hint(seg_len: f64, ratio: f64) -> String {
@@ -272,6 +385,8 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
     let pos = p.valve_position.as_deref().unwrap_or("auto");
     let custom_t = p.custom_t_ratio.unwrap_or(0.5);
     let offset_mm = p.valve_offset.unwrap_or(0.0);
+    let stem_angle = p.stem_angle_deg.unwrap_or(0.0);
+    let req_joint = p.joint_mode.as_deref().unwrap_or("auto");
     let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
     let mating_mode = match p
         .mating_flange_type
@@ -367,6 +482,14 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
                 "valve_offset".into(),
                 json!({ "hint": format_offset_hint(&pl, should_cut, cut_span) }),
             );
+            patches.insert(
+                "stem_angle_deg".into(),
+                json!({ "hint": format_stem_direction_hint(axis_dir, stem_angle) }),
+            );
+            patches.insert(
+                "joint_mode".into(),
+                json!({ "hint": format_joint_mode_hint(req_joint, true, false, should_cut) }),
+            );
             if pos == "custom_t" {
                 patches.insert(
                     "custom_t_ratio".into(),
@@ -375,6 +498,7 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
             }
         }
         PipePickTarget::PipeEnd {
+            outward_normal,
             detected_diameter_mm,
             ..
         } => {
@@ -403,6 +527,14 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
                     )
                 }),
             );
+            patches.insert(
+                "stem_angle_deg".into(),
+                json!({ "hint": format_stem_direction_hint(outward_normal, stem_angle) }),
+            );
+            patches.insert(
+                "joint_mode".into(),
+                json!({ "hint": format_joint_mode_hint(req_joint, true, true, false) }),
+            );
         }
         PipePickTarget::Path(resolved) => {
             if let Some(seg_len) = measure_resolved_path_length(&resolved) {
@@ -420,6 +552,10 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
                 patches.insert(
                     "valve_offset".into(),
                     json!({ "hint": format_offset_hint(&pl, false, 0.0) }),
+                );
+                patches.insert(
+                    "joint_mode".into(),
+                    json!({ "hint": format_joint_mode_hint(req_joint, true, false, false) }),
                 );
                 if pos == "custom_t" {
                     patches.insert(
@@ -471,6 +607,7 @@ fn build_flange_patches(p: &UnifiedParams) -> Map<String, Value> {
     let pos = p.attach_position.as_deref().unwrap_or("auto");
     let custom_t = p.custom_t_ratio.unwrap_or(0.5);
     let offset_mm = p.flange_offset.unwrap_or(0.0);
+    let req_joint = p.joint_mode.as_deref().unwrap_or("auto");
     let gap = p.gasket_gap.unwrap_or(3.0).max(0.0);
     let should_cut = p.cut_existing_pipe.unwrap_or(true);
     let pair_mid = p.pair_mating_flange.unwrap_or(false) || p.auto_pair_mid_pipe.unwrap_or(true);
@@ -551,6 +688,17 @@ fn build_flange_patches(p: &UnifiedParams) -> Map<String, Value> {
                 "flange_offset".into(),
                 json!({ "hint": format_offset_hint(&pl, should_cut, cut_span) }),
             );
+            patches.insert(
+                "joint_mode".into(),
+                json!({
+                    "hint": format_joint_mode_hint(
+                        req_joint,
+                        false,
+                        matches!(pos, "start" | "end" | "both"),
+                        should_cut,
+                    )
+                }),
+            );
             if pos == "custom_t" {
                 patches.insert(
                     "custom_t_ratio".into(),
@@ -577,6 +725,10 @@ fn build_flange_patches(p: &UnifiedParams) -> Map<String, Value> {
                         format!("Pipe end DN{dn} axial offset {:+.1}mm", offset_mm)
                     )
                 }),
+            );
+            patches.insert(
+                "joint_mode".into(),
+                json!({ "hint": format_joint_mode_hint(req_joint, false, true, false) }),
             );
         }
         PipePickTarget::Path(resolved) => {
@@ -658,5 +810,23 @@ mod tests {
         assert!(hint.contains("600.0mm"));
         assert!(hint.contains("300.0mm"));
         assert!(hint.contains("50%"));
+
+        let q25 = evaluate_segment_placement(600.0, 0.0, "quarter_25", 0.5, 0.0, true, -91.0, 91.0);
+        assert_eq!(q25.snap, SnapKind::Quarter25);
+        assert!((q25.t_final - 150.0).abs() < 1e-6);
+
+        let q75 = evaluate_segment_placement(600.0, 0.0, "quarter_75", 0.5, 0.0, true, -91.0, 91.0);
+        assert_eq!(q75.snap, SnapKind::Quarter75);
+        assert!((q75.t_final - 450.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stem_direction_hint_maps_3d_world_axes() {
+        let h0 = format_stem_direction_hint([1.0, 0.0, 0.0], 0.0);
+        assert!(h0.contains("+Z"));
+        let h90 = format_stem_direction_hint([1.0, 0.0, 0.0], 90.0);
+        assert!(h90.contains("-Y") || h90.contains("+Y"));
+        let hv = format_stem_direction_hint([0.0, 0.0, 1.0], 0.0);
+        assert!(hv.contains("+X"));
     }
 }

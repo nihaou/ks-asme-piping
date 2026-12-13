@@ -83,9 +83,11 @@ pub enum PathAnchor {
 pub enum PipePickTarget {
     /// 기존 파이프의 끝단 (평면 도넛 단면 `face` 또는 원형 림 `edge`)
     PipeEnd {
+        body: String,
         origin: [f64; 3],
         outward_normal: [f64; 3],
         detected_diameter_mm: Option<f64>,
+        face_point: Option<[f64; 3]>,
     },
     /// 기존 파이프의 원통 구간 (`cylinder face` 또는 파이프 외벽 심 모서리)
     PipeCylinder {
@@ -1257,9 +1259,11 @@ pub fn resolve_pipe_targets(
                             ),
                         );
                         targets.push(PipePickTarget::PipeEnd {
+                            body: body.to_string(),
                             origin,
                             outward_normal: normal,
                             detected_diameter_mm: od,
+                            face_point: matched.point,
                         });
                         continue;
                     }
@@ -1322,10 +1326,26 @@ pub fn resolve_pipe_targets(
                     if let Some((origin, normal, diam)) =
                         resolve_circular_edge_from_cache(body, me, &faces)
                     {
+                        let end_fp = faces
+                            .iter()
+                            .filter(|f| f.surface_type == "plane")
+                            .filter_map(|f| {
+                                let c = f.centroid?;
+                                let pt = f.point?;
+                                let n = f.plane_normal?;
+                                if dist3(c, origin) <= 5.0 && dot3(n, normal).abs() > 0.9 {
+                                    Some(pt)
+                                } else {
+                                    None
+                                }
+                            })
+                            .next();
                         targets.push(PipePickTarget::PipeEnd {
+                            body: body.to_string(),
                             origin,
                             outward_normal: normal,
                             detected_diameter_mm: Some(diam),
+                            face_point: end_fp,
                         });
                         continue;
                     }
@@ -1746,6 +1766,372 @@ impl ResolvedPath {
             }),
         }
     }
+}
+
+/// 3D 가이드 바디 모서리 체인을 평면 면(`exact_face`)별로 묶어 생성한 연동 스케치 구간 정보
+#[derive(Debug, Clone)]
+pub struct AssociativeFaceRun {
+    pub sketch_name: String,
+    pub curves: Vec<String>,
+}
+
+/// 3D 가이드 바디 모서리 체인의 3축 연동(Associative) 스케치 경로 묶음
+#[derive(Debug, Clone)]
+pub struct AssociativeEdgePlan {
+    pub runs: Vec<AssociativeFaceRun>,
+    pub all_sketches: Vec<String>,
+    pub total_elbows: usize,
+}
+
+fn edge_lies_on_planar_face(edge: &ResolvedBodyEdge, face: &ModelFaceInfo) -> bool {
+    let (Some(fp), Some(fnorm), Some(es), Some(ee)) =
+        (face.point, face.plane_normal, edge.start, edge.end)
+    else {
+        return false;
+    };
+    let tol = 0.5_f64;
+    dot3(sub3(es, fp), fnorm).abs() <= tol
+        && dot3(sub3(ee, fp), fnorm).abs() <= tol
+        && dot3(sub3(edge.point, fp), fnorm).abs() <= tol
+}
+
+fn oriented_edge_endpoints(edge: &ResolvedBodyEdge) -> Option<([f64; 3], [f64; 3])> {
+    let (s, e) = (edge.start?, edge.end?);
+    if edge.reversed_in_chain {
+        Some((e, s))
+    } else {
+        Some((s, e))
+    }
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    (dx * dx + dy * dy).sqrt()
+}
+
+struct MatchedLinkedCurve {
+    id: String,
+    is_line: bool,
+    uv_start: [f64; 2],
+    uv_end: [f64; 2],
+}
+
+fn match_edges_to_projected_sketch(
+    sk_info: &Value,
+    run_edges: &[ResolvedBodyEdge],
+) -> Option<Vec<MatchedLinkedCurve>> {
+    let pl = sk_info.get("plane")?;
+    let origin = parse_vec3(pl.get("origin")?)?;
+    let x_dir = parse_vec3(pl.get("x_dir").or_else(|| pl.get("u_axis"))?)?;
+    let y_dir = parse_vec3(pl.get("y_dir").or_else(|| pl.get("v_axis"))?)?;
+    let curves = sk_info.get("curves")?.as_array()?;
+
+    let to3d = |uv: [f64; 2]| -> [f64; 3] {
+        add3(origin, add3(scale3(x_dir, uv[0]), scale3(y_dir, uv[1])))
+    };
+
+    let mut matched: Vec<MatchedLinkedCurve> = Vec::with_capacity(run_edges.len());
+    let mut used_ids: HashSet<String> = HashSet::new();
+
+    for edge in run_edges {
+        let (es, ee) = oriented_edge_endpoints(edge)?;
+        let mut best: Option<(f64, MatchedLinkedCurve)> = None;
+        for c in curves {
+            let Some(cid) = c.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if used_ids.contains(cid) {
+                continue;
+            }
+            let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(s_uv) = c.get("start_at").and_then(parse_vec2) else {
+                continue;
+            };
+            let Some(e_uv) = c.get("end_at").and_then(parse_vec2) else {
+                continue;
+            };
+            let cs = to3d(s_uv);
+            let ce = to3d(e_uv);
+            let d_fwd = dist3(cs, es) + dist3(ce, ee);
+            let d_rev = dist3(cs, ee) + dist3(ce, es);
+            let (err, uv_start, uv_end) = if d_fwd <= d_rev {
+                (d_fwd, s_uv, e_uv)
+            } else {
+                (d_rev, e_uv, s_uv)
+            };
+            if err <= 1.5 && best.as_ref().map(|(be, _)| err < *be).unwrap_or(true) {
+                best = Some((
+                    err,
+                    MatchedLinkedCurve {
+                        id: cid.to_string(),
+                        is_line: ctype == "line",
+                        uv_start,
+                        uv_end,
+                    },
+                ));
+            }
+        }
+        let (_, m) = best?;
+        used_ids.insert(m.id.clone());
+        matched.push(m);
+    }
+    Some(matched)
+}
+
+fn extract_fillet_arc_id_local(res: &Value) -> Option<String> {
+    if let Some(id) = res
+        .get("arc")
+        .or_else(|| res.get("curve"))
+        .or_else(|| res.get("id"))
+        .and_then(|v| v.as_str())
+    {
+        return Some(id.to_string());
+    }
+    if let Some(arr) = res
+        .get("created")
+        .and_then(|c| c.get("curves"))
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if let Some(id) = item.as_str() {
+                if id.starts_with('a') || id.starts_with('A') {
+                    return Some(id.to_string());
+                }
+            }
+        }
+        if let Some(id) = arr.first().and_then(|v| v.as_str()) {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+/// 3D 가이드 바디의 선택 모서리 체인(`edges`)을 각 평면 면에 직접 부착된 `exact_face` 스케치들로
+/// 변환합니다. 가이드 바디의 X·Y·Z 치수가 변경되어도 `exact_face` 자동 투영 링크(`j1`)가
+/// 모든 모서리·엘보우 경로를 실시간으로 재계산합니다(기준 평면 0개).
+///
+/// 곡면 모서리 등 평면 면에 매칭할 수 없는 모서리가 포함되면 생성된 임시 스케치를 즉시 정리하고
+/// `None`을 반환해 호출부가 기존 `solid.pipe(path_body + path_edges)`로 안전 폴백하도록 합니다.
+pub fn build_associative_edge_sketches(
+    guide_body: &str,
+    edges: &[ResolvedBodyEdge],
+    prefix: &str,
+    corner_radii: &[Option<f64>],
+    close_loop: bool,
+) -> Option<AssociativeEdgePlan> {
+    if edges.is_empty() {
+        return None;
+    }
+    let all_faces = query_model_faces(guide_body);
+    let planar_faces: Vec<&ModelFaceInfo> = all_faces
+        .iter()
+        .filter(|f| f.surface_type == "plane" && f.point.is_some() && f.plane_normal.is_some())
+        .collect();
+    if planar_faces.is_empty() {
+        return None;
+    }
+
+    let cleanup_sketches = |sks: &[String]| {
+        for sk in sks {
+            let _ = run_cmd("timeline.delete", json!({ "feature": sk }));
+        }
+    };
+
+    let mut runs: Vec<AssociativeFaceRun> = Vec::new();
+    let mut created_sketches: Vec<String> = Vec::new();
+    let mut total_elbows = 0usize;
+    let mut i = 0usize;
+    let mut sketch_counter = 0usize;
+
+    while i < edges.len() {
+        // edges[i..]에서 가장 많은 연속 모서리를 덮는 평면 후보 목록을 정렬
+        let mut candidates: Vec<(&ModelFaceInfo, usize, f64)> = Vec::new();
+        for f in &planar_faces {
+            let mut len = 0usize;
+            while i + len < edges.len() && edge_lies_on_planar_face(&edges[i + len], f) {
+                len += 1;
+            }
+            if len > 0 {
+                let d_cent = f
+                    .centroid
+                    .map(|c| dist3(edges[i].point, c))
+                    .unwrap_or(1e6);
+                candidates.push((f, len, d_cent));
+            }
+        }
+        if candidates.is_empty() {
+            cleanup_sketches(&created_sketches);
+            return None;
+        }
+        candidates.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
+        let mut matched_run: Option<(String, Vec<MatchedLinkedCurve>, usize)> = None;
+        'cand: for (face, max_len, _) in candidates {
+            let fp = face.point?;
+            // 길이가 큰 후보부터 1개까지 줄여가며 실제로 해당 면의 투영 경계에 존재하는지 검증
+            // (단차 블록처럼 동일 평면 위에 떨어진 두 면이 있을 때 다른 면을 잘못 잡는 문제 방지)
+            let mut try_len = max_len;
+            while try_len >= 1 {
+                sketch_counter += 1;
+                let sk_name = format!("{prefix} AssocPathF{sketch_counter}");
+                if run_cmd(
+                    "sketch.create",
+                    json!({
+                        "plane": {
+                            "face": [fp[0], fp[1], fp[2]],
+                            "body": guide_body,
+                            "index": face.index
+                        },
+                        "name": sk_name
+                    }),
+                )
+                .is_err()
+                {
+                    break;
+                }
+                let _ = run_cmd("sketch.finish", json!({}));
+                let insp = run_cmd("sketch.inspect", json!({ "sketch": sk_name })).ok();
+                if let Some(ref sk_info) = insp {
+                    if let Some(matched) =
+                        match_edges_to_projected_sketch(sk_info, &edges[i..i + try_len])
+                    {
+                        created_sketches.push(sk_name.clone());
+                        matched_run = Some((sk_name, matched, try_len));
+                        break 'cand;
+                    }
+                }
+                // 이 후보 면 경계에 포함되지 않은 모서리 → 임시 스케치 즉시 삭제 후 재시도
+                let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+                if try_len == 1 {
+                    break;
+                }
+                try_len -= 1;
+            }
+        }
+
+        let Some((sk_name, matched, run_len)) = matched_run else {
+            cleanup_sketches(&created_sketches);
+            return None;
+        };
+
+        // 동일 평면 위 연속 직선(run_len >= 2)이고 자동 엘보우 반경이 지정된 경우:
+        // 투영 꼭짓점에 일치(Coincident) + 동일직선(Collinear) 구속한 선분을 그린 뒤 sketch.fillet 적용!
+        let mut final_curves: Vec<String> = matched.iter().map(|m| m.id.clone()).collect();
+        let mut run_elbows = 0usize;
+        let run_is_single_closed = close_loop && i == 0 && run_len == edges.len() && run_len >= 3;
+        let internal_corners = if run_is_single_closed {
+            run_len
+        } else {
+            run_len.saturating_sub(1)
+        };
+        let has_any_elbow = !corner_radii.is_empty()
+            && matched.iter().all(|m| m.is_line)
+            && run_len >= 2
+            && (0..internal_corners).any(|k| corner_radii.get(i + k).and_then(|r| *r).is_some());
+
+        if has_any_elbow {
+            let mut connected = true;
+            for k in 0..(run_len - 1) {
+                if dist2(matched[k].uv_end, matched[k + 1].uv_start) > 1.5 {
+                    connected = false;
+                    break;
+                }
+            }
+            if run_is_single_closed
+                && dist2(matched[run_len - 1].uv_end, matched[0].uv_start) > 1.5
+            {
+                connected = false;
+            }
+            if connected {
+                let mut poly_pts: Vec<[f64; 2]> = Vec::with_capacity(run_len + 1);
+                poly_pts.push(matched[0].uv_start);
+                for m in &matched {
+                    poly_pts.push(m.uv_end);
+                }
+                if run_is_single_closed {
+                    // 닫힌 루프는 마지막 점을 시작점과 정확히 일치시킴
+                    if let Some(last) = poly_pts.last_mut() {
+                        *last = matched[0].uv_start;
+                    }
+                }
+                if run_cmd("sketch.edit", json!({ "sketch": sk_name })).is_ok() {
+                    let line_res = run_cmd("sketch.line", json!({ "points": poly_pts }));
+                    let new_lines: Vec<String> = line_res
+                        .ok()
+                        .and_then(|v| {
+                            v.get("created")
+                                .and_then(|c| c.get("curves"))
+                                .and_then(|arr| arr.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                })
+                        })
+                        .unwrap_or_default();
+
+                    if new_lines.len() == run_len {
+                        // 각 선분을 원본 투영 모서리에 Collinear 구속해 회전된 면에서도 100% 연동 유지
+                        for (nl, orig) in new_lines.iter().zip(matched.iter()) {
+                            let _ = run_cmd(
+                                "sketch.constraint.collinear",
+                                json!({ "a": nl, "b": orig.id }),
+                            );
+                        }
+                        let mut fillet_arcs: Vec<Option<String>> = vec![None; internal_corners];
+                        for (k, slot) in fillet_arcs.iter_mut().enumerate() {
+                            if let Some(radius) = corner_radii.get(i + k).and_then(|r| *r) {
+                                let a = &new_lines[k];
+                                let b = &new_lines[(k + 1) % run_len];
+                                if let Ok(fres) = run_cmd(
+                                    "sketch.fillet",
+                                    json!({ "a": a, "b": b, "radius": radius }),
+                                ) {
+                                    if let Some(arc_id) = extract_fillet_arc_id_local(&fres) {
+                                        *slot = Some(arc_id);
+                                        run_elbows += 1;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = run_cmd("sketch.finish", json!({}));
+
+                        if run_elbows > 0 {
+                            let mut assembled = Vec::with_capacity(run_len + run_elbows);
+                            for k in 0..run_len {
+                                assembled.push(new_lines[k].clone());
+                                if k < internal_corners {
+                                    if let Some(ref arc_id) = fillet_arcs[k] {
+                                        assembled.push(arc_id.clone());
+                                    }
+                                }
+                            }
+                            final_curves = assembled;
+                        }
+                    } else {
+                        let _ = run_cmd("sketch.finish", json!({}));
+                    }
+                }
+            }
+        }
+
+        total_elbows += run_elbows;
+        runs.push(AssociativeFaceRun {
+            sketch_name: sk_name,
+            curves: final_curves,
+        });
+        i += run_len;
+    }
+
+    Some(AssociativeEdgePlan {
+        runs,
+        all_sketches: created_sketches,
+        total_elbows,
+    })
 }
 
 /// `PathAnchor` 위치에 직교 기준 평면(`name`)을 생성합니다 (`resolve_anchor_frame` 내부용).

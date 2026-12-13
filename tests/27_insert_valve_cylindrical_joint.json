@@ -1,0 +1,40 @@
+{
+  "entry": "insert-valve",
+  "description": "Insert viewport-draggable cylindrical-joint KS 10K Gate Valve at 1/4 point (25%) on ExistingPipe with rigid-grouped mating flanges and gaskets",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [300.0, 30.25, 0.0]}
+    ],
+    "valve_type": "gate",
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "valve_position": "quarter_25",
+    "pipe_cut_mode": "none",
+    "joint_mode": "cylindrical",
+    "stem_angle_deg": 90,
+    "mating_flange_type": "so",
+    "include_gasket": true,
+    "gasket_gap": 2.0,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "insert-valve",
+        "mode": "pipe_cylinder",
+        "joint_mode": "cylindrical",
+        "joints_created": 1,
+        "dn": 50,
+        "pipe_cut": false,
+        "mating_flange_type": "so",
+        "include_gasket": true,
+        "valve_type": "gate"
+      }
+    },
+    "model": {
+      "body_count": 6
+    }
+  }
+}

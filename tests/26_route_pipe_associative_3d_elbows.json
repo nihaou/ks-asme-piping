@@ -1,0 +1,37 @@
+{
+  "entry": "route-pipe",
+  "description": "Route 3-axis associative KS DN50 pipe with associative 1.5D LR elbow and rigid-jointed end flanges along 3D non-planar GuideBox edges",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 1, "point": [200.0, 0.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 2, "point": [400.0, 150.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 4, "point": [400.0, 300.0, 125.0]}
+    ],
+    "standard": "ks",
+    "dn": "50",
+    "auto_elbow": true,
+    "pipe_elbow_radius": "lr",
+    "add_end_flange": true,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "edge_path",
+        "associative": true,
+        "joints_created": 2,
+        "elbow_corners": 1,
+        "od_mm": 60.5,
+        "hollowed": true,
+        "start_flange": true,
+        "end_flange": true
+      }
+    },
+    "model": {
+      "body_count": 4
+    },
+    "tolerance": 0.001
+  }
+}

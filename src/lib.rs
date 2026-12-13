@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.3 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.6.0 (craft:plugin@0.2.0)
 
 mod dialog;
 mod library;
@@ -7,11 +7,16 @@ mod path;
 mod routing;
 mod specs;
 
-use library::{is_preview_mode, BomOverride, MaterialPreset, PartSourceMode, PipingLibraryContext};
+use library::{
+    create_cylindrical_joint_along_axis, create_rigid_group, create_rigid_joint_on_face,
+    find_occurrence_for_body, find_pipe_end_face_point, is_preview_mode, BomOverride,
+    MaterialPreset, PartSourceMode, PipingLibraryContext,
+};
 use path::{
-    add3, allocate_unique_prefix, collect_existing_document_names, create_sketch_on_normal, dist3,
-    dot3, resolve_anchor_frame, resolve_path_selection, resolve_pipe_targets, scale3, sub3,
-    PathAnchor, PipePickTarget, ResolvedPath,
+    add3, allocate_unique_prefix, build_associative_edge_sketches, collect_existing_document_names,
+    create_sketch_on_normal, dist3, dot3, hide_browser_items, resolve_anchor_frame,
+    resolve_path_selection, resolve_pipe_targets, scale3, sub3, PathAnchor, PipePickTarget,
+    ResolvedPath,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -153,6 +158,8 @@ pub(crate) struct UnifiedParams {
     pub(crate) pipe_cut_mode: Option<String>,
     #[serde(default)]
     pub(crate) stem_angle_deg: Option<f64>,
+    #[serde(default)]
+    pub(crate) joint_mode: Option<String>,
     // 파이프 끝단 이어 붙이기 (`extend-pipe`)
     #[serde(default)]
     pub(crate) extend_type: Option<String>,
@@ -939,6 +946,40 @@ pub(crate) fn attach_flange_on_path_end(
     prefix: &str,
     lib_ctx: &mut PipingLibraryContext,
 ) -> Result<String, PluginError> {
+    Ok(attach_flange_on_path_end_placed(
+        std,
+        dn,
+        p,
+        ftype,
+        facing,
+        anchor,
+        inward_sign,
+        axial_offset,
+        pipe_id,
+        target_body,
+        prefix,
+        true,
+        lib_ctx,
+    )?
+    .0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_flange_on_path_end_placed(
+    std: Standard,
+    dn: u16,
+    p: &UnifiedParams,
+    ftype: &str,
+    facing: &str,
+    anchor: &PathAnchor,
+    inward_sign: f64,  // +1.0 (기준 평면 +Z 방향으로 형성), -1.0 (-Z 방향으로 형성)
+    axial_offset: f64, // 기준 평면에서의 축 방향 오프셋 (mm)
+    pipe_id: f64,
+    target_body: Option<&str>, // None이면 독립 바디(솔리드웍스 방식)로 생성
+    prefix: &str,
+    grounded: bool,
+    lib_ctx: &mut PipingLibraryContext,
+) -> Result<(String, Option<u64>), PluginError> {
     let (rating_field, rating) = match std {
         Standard::Ks => ("rating_ks", p.rating_ks.as_deref().unwrap_or("10K")),
         Standard::Asme => ("rating_asme", p.rating_asme.as_deref().unwrap_or("CL150")),
@@ -992,11 +1033,12 @@ pub(crate) fn attach_flange_on_path_end(
         let cfg = format!("DN{dn}");
         if let Some(item) = lib_ctx.insert_or_copy_sc_with_bom(&rel, Some(&cfg), None, prefix, Some(&bom))? {
             lib_ctx.place_at_frame(&item, flange_origin, flange_dir, 0.0)?;
-            return Ok(item.name);
+            let occ_id = item.occ_id();
+            return Ok((item.name, occ_id));
         }
     }
 
-    let comp_id = if target_body.is_none() {
+    let comp_occ = if target_body.is_none() {
         let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
         let std_code = if std == Standard::Ks { "KS B 1503" } else { "ASME B16.5" };
         let pn = format!(
@@ -1012,7 +1054,7 @@ pub(crate) fn attach_flange_on_path_end(
             facing.to_uppercase()
         );
         let bolt_spec = spec.bolt_spec_label();
-        lib_ctx.begin_parametric_component_with_bom(
+        lib_ctx.begin_parametric_component_with_bom_opts(
             prefix,
             &pn,
             &desc,
@@ -1020,10 +1062,13 @@ pub(crate) fn attach_flange_on_path_end(
             tr!("플랜지", "Flange"),
             None,
             Some(&bolt_spec),
+            grounded,
         )?
     } else {
         None
     };
+    let comp_id = comp_occ.map(|(cid, _)| cid);
+    let occ_id = comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
     let pt_at = |z: f64| add3(flange_origin, scale3(flange_dir, z));
 
@@ -1238,7 +1283,7 @@ pub(crate) fn attach_flange_on_path_end(
         lib_ctx.apply_material_to_body(&actual_body)?;
     }
     lib_ctx.finish_parametric_component(comp_id);
-    Ok(actual_body)
+    Ok((actual_body, occ_id))
 }
 
 /// 두 경로(스케치 직선 또는 3D 모서리)가 만나는 접합점에 KS/ASME 규격 매끄러운 원뿔형 동심 레듀샤를 배치합니다.
@@ -1380,7 +1425,8 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
 
             // 0) 스케치 경로인 경우 루트 컴포넌트 활성 상태에서 선분 정렬 및 엘보우 필렛(sketch.fillet) 선행 처리
             let mut elbow_applied_count = 0usize;
-            let mut close_loop = false;
+            let close_loop: bool;
+            let mut edge_corner_radii: Vec<Option<f64>> = Vec::new();
             let main_path = match raw_main {
                 ResolvedPath::Sketch { sketch, curves: raw_curves } => {
                     let ordered_raw = reorder_connected_curves(&raw_curves);
@@ -1403,14 +1449,14 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                     }
                 }
                 ResolvedPath::Edges { body, edges } => {
+                    close_loop = p.close_loop_elbow.unwrap_or(false) && edges.len() >= 3;
                     if p.auto_elbow.unwrap_or(false) && edges.len() >= 2 {
-                        log::log(
-                            Level::Info,
-                            tr!(
-                                "3D 바디 모서리 경로에서는 스케치 자동 엘보우(sketch.fillet)를 생략하고 선택한 모서리 체인을 그대로 따라 배관을 생성합니다.",
-                                "Skipping sketch auto-elbow (sketch.fillet) on 3D body edges; sweeping directly along the selected edge chain."
-                            ),
-                        );
+                        let corner_total = if close_loop {
+                            edges.len()
+                        } else {
+                            edges.len().saturating_sub(1)
+                        };
+                        edge_corner_radii = resolve_corner_radii(p, dn, corner_total);
                     }
                     ResolvedPath::Edges { body, edges }
                 }
@@ -1493,27 +1539,108 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             let req_body = format!("Pipe {std_str} DN{dn} SCH{} {}", spec.sch, main_path.short_ref_tag());
             let pipe_comp_label = format!("Pipe {std_str} DN{dn} SCH{}", spec.sch);
 
-            // Piping_Library 서브어셈블리 아래 개별 배관 컴포넌트로 생성해 도면 Parts List(assembly.bom) 자동 집계 보장
-            let pipe_comp_id = lib_ctx.begin_parametric_component(&pipe_comp_label)?;
+            // Piping_Library 서브어셈블리 아래 개별 배관 컴포넌트로 생성해 도면 Parts List(assembly.bom) 자동 집계 및 조인트 연동 보장
+            let pipe_comp_occ = lib_ctx.begin_parametric_component_opts(&pipe_comp_label, true)?;
+            let pipe_comp_id = pipe_comp_occ.map(|(cid, _)| cid);
+            let pipe_occ_id = pipe_comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
-            // 1) 본관 외경(OD) 파이프 생성 후 실제 바디명(created_bodies[0]) 확보
-            let pipe_out = run_cmd(
-                "solid.pipe",
-                main_path.solid_pipe_args(
-                    spec.od,
-                    "new",
-                    None,
-                    &format!("{req_body} Outer"),
-                    Some(&req_body),
-                ),
-            )?;
-            let actual_body = pipe_out
-                .get("created_bodies")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|v| v.as_str())
-                .unwrap_or(&req_body)
-                .to_string();
+            // 1) 3D 가이드 바디 모서리인 경우 평면 면별 exact_face 자동 투영 스케치로 3축 연동 배관 구성 시도
+            let assoc_plan = match &main_path {
+                ResolvedPath::Edges { body, edges } => {
+                    build_associative_edge_sketches(body, edges, &req_body, &edge_corner_radii, close_loop)
+                }
+                ResolvedPath::Sketch { .. } => None,
+            };
+            let is_associative = assoc_plan.is_some();
+
+            // 1-B) 본관 외경(OD) 파이프 생성 후 실제 바디명(created_bodies[0]) 확보
+            let actual_body = if let Some(ref plan) = assoc_plan {
+                elbow_applied_count = plan.total_elbows;
+                let first_run = &plan.runs[0];
+                let pipe_out = run_cmd(
+                    "solid.pipe",
+                    json!({
+                        "path_sketch": first_run.sketch_name,
+                        "path": first_run.curves,
+                        "diameter": spec.od,
+                        "operation": "new",
+                        "body_name": req_body,
+                        "name": format!("{req_body} Outer")
+                    }),
+                )?;
+                let base_body = pipe_out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&req_body)
+                    .to_string();
+
+                // 다중 평면 3D 경로인 경우 각 면 구간을 별도 new 바디로 생성 후 solid.combine(join)으로 결합
+                // (solid.pipe join은 접촉 중인 가이드 바디를 의도치 않게 합칠 수 있으므로 명시적 combine 사용!)
+                if plan.runs.len() >= 2 {
+                    let mut leg_bodies: Vec<String> = Vec::new();
+                    for (r_idx, run) in plan.runs.iter().enumerate().skip(1) {
+                        let leg_name = format!("{base_body} Leg{}", r_idx + 1);
+                        let leg_out = run_cmd(
+                            "solid.pipe",
+                            json!({
+                                "path_sketch": run.sketch_name,
+                                "path": run.curves,
+                                "diameter": spec.od,
+                                "operation": "new",
+                                "body_name": leg_name,
+                                "name": format!("{base_body} OuterF{}", r_idx + 1)
+                            }),
+                        )?;
+                        let actual_leg = leg_out
+                            .get("created_bodies")
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&leg_name)
+                            .to_string();
+                        leg_bodies.push(actual_leg);
+                    }
+                    if !leg_bodies.is_empty() {
+                        run_cmd(
+                            "solid.combine",
+                            json!({
+                                "operation": "join",
+                                "target": base_body,
+                                "tools": leg_bodies,
+                                "name": format!("{base_body} JoinLegs")
+                            }),
+                        )?;
+                    }
+                }
+                log::log(
+                    Level::Info,
+                    &tr!(
+                        format!("3축 연동 가이드 바디 배관 생성 완료: {base_body} (평면 {}개, 자동 엘보우 {}개, 기준 평면 0개)", plan.runs.len(), plan.total_elbows),
+                        format!("Created 3-axis associative guide-body pipe: {base_body} ({} planar face(s), {} associative elbow(s), 0 datum planes)", plan.runs.len(), plan.total_elbows)
+                    ),
+                );
+                base_body
+            } else {
+                let pipe_out = run_cmd(
+                    "solid.pipe",
+                    main_path.solid_pipe_args(
+                        spec.od,
+                        "new",
+                        None,
+                        &format!("{req_body} Outer"),
+                        Some(&req_body),
+                    ),
+                )?;
+                pipe_out
+                    .get("created_bodies")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&req_body)
+                    .to_string()
+            };
 
             // 2) T 분기관 외경(OD) 결합 (내경 절삭 전에 먼저 결합해야 T 교차부 내부가 막히지 않음)
             let mut tee_joined = false;
@@ -1551,26 +1678,89 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             let id = spec.id();
             let mut hollowed = false;
             if id > 0.1 {
-                match run_cmd(
-                    "solid.pipe",
-                    main_path.solid_pipe_args(
-                        id,
-                        "cut",
-                        Some(&[actual_body.as_str()]),
-                        &format!("{actual_body} Bore"),
-                        None,
-                    ),
-                ) {
-                    Ok(_) => {
-                        hollowed = true;
+                if let Some(ref plan) = assoc_plan {
+                    let mut bore_bodies: Vec<String> = Vec::new();
+                    let mut bore_ok = true;
+                    for (r_idx, run) in plan.runs.iter().enumerate() {
+                        let b_name = format!("{actual_body} BoreTool{}", r_idx + 1);
+                        match run_cmd(
+                            "solid.pipe",
+                            json!({
+                                "path_sketch": run.sketch_name,
+                                "path": run.curves,
+                                "diameter": id,
+                                "operation": "new",
+                                "body_name": b_name,
+                                "name": format!("{actual_body} BoreF{}", r_idx + 1)
+                            }),
+                        ) {
+                            Ok(bo) => {
+                                let ab = bo
+                                    .get("created_bodies")
+                                    .and_then(|v| v.as_array())
+                                    .and_then(|arr| arr.first())
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&b_name)
+                                    .to_string();
+                                bore_bodies.push(ab);
+                            }
+                            Err(e) => {
+                                bore_ok = false;
+                                log::log(
+                                    Level::Warn,
+                                    &tr!(format!("연동 배관 내경 툴 생성 실패 (ID={id}): {e:?}"), format!("Associative pipe bore tool failed (ID={id}): {e:?}")),
+                                );
+                                break;
+                            }
+                        }
                     }
-                    Err(e) => {
-                        log::log(
-                            Level::Warn,
-                            &tr!(format!("solid.pipe 본관 내경(ID={id}) 절삭 실패: {e:?}"), format!("solid.pipe main bore cut (ID={id}) failed: {e:?}")),
-                        );
+                    if bore_ok && !bore_bodies.is_empty() {
+                        match run_cmd(
+                            "solid.combine",
+                            json!({
+                                "operation": "cut",
+                                "target": actual_body,
+                                "tools": bore_bodies,
+                                "name": format!("{actual_body} Bore")
+                            }),
+                        ) {
+                            Ok(_) => hollowed = true,
+                            Err(e) => {
+                                log::log(
+                                    Level::Warn,
+                                    &tr!(format!("연동 배관 내경 절삭 실패 (ID={id}): {e:?}"), format!("Associative pipe bore cut failed (ID={id}): {e:?}")),
+                                );
+                            }
+                        }
+                    }
+                    // 내부 연동 경로 스케치를 뷰포트에서 즉시 숨김 (기준 평면 0개 + 잔여 스케치 0개)
+                    let sk_refs: Vec<&str> = plan.all_sketches.iter().map(|s| s.as_str()).collect();
+                    hide_browser_items(&sk_refs);
+                } else {
+                    match run_cmd(
+                        "solid.pipe",
+                        main_path.solid_pipe_args(
+                            id,
+                            "cut",
+                            Some(&[actual_body.as_str()]),
+                            &format!("{actual_body} Bore"),
+                            None,
+                        ),
+                    ) {
+                        Ok(_) => {
+                            hollowed = true;
+                        }
+                        Err(e) => {
+                            log::log(
+                                Level::Warn,
+                                &tr!(format!("solid.pipe 본관 내경(ID={id}) 절삭 실패: {e:?}"), format!("solid.pipe main bore cut (ID={id}) failed: {e:?}")),
+                            );
+                        }
                     }
                 }
+            } else if let Some(ref plan) = assoc_plan {
+                let sk_refs: Vec<&str> = plan.all_sketches.iter().map(|s| s.as_str()).collect();
+                hide_browser_items(&sk_refs);
             }
 
             // 4) T 분기관 내경(ID) 관통 절삭
@@ -1637,6 +1827,10 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             // 5) 끝단 플랜지 옵션 활성화 시 양단(+분기/이경 끝단) 플랜지 부착
             let add_flange = p.add_end_flange.unwrap_or(false);
             let sep = p.separate_bodies.unwrap_or(false);
+            // 3축 연동 가이드 바디 배관에 끝단 플랜지가 켜져 있으면 자동으로 개별 컴포넌트 + 끝단면 강체 조인트로
+            // 연결해 가이드 바디 크기 변경 시 파이프와 양쪽 플랜지가 모두 함께 이동하도록 보장!
+            let use_sep_flanges = sep || (is_associative && add_flange && !lib_ctx.is_preview);
+            let attach_rigid_end_joints = use_sep_flanges && !lib_ctx.is_preview && pipe_occ_id.is_some();
             let gap = p.gasket_gap.unwrap_or(0.0).max(0.0);
             let (side_start, side_end) = match p.end_flange_sides.as_deref() {
                 Some("start") => (true, false),
@@ -1653,54 +1847,97 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             let use_end = add_flange && !close_loop && !reducer_joined && side_end;
 
             // 플랜지를 개별 컴포넌트/바디로 분리하는 경우 배관 컴포넌트를 먼저 닫고 형제 컴포넌트로 생성
-            if sep {
+            if use_sep_flanges {
                 lib_ctx.apply_material_to_body(&actual_body)?;
                 lib_ctx.finish_parametric_component(pipe_comp_id);
             }
 
-            let f_target = if sep { None } else { Some(actual_body.as_str()) };
+            let f_target = if use_sep_flanges { None } else { Some(actual_body.as_str()) };
             let mut start_flange_ok = false;
             let mut end_flange_ok = false;
             let mut branch_flange_ok = false;
             let mut reducer_flange_ok = false;
+            let mut joints_created = 0usize;
 
             if use_start {
                 let (_, start_ftype, start_facing, _) = resolve_end_flange_spec(std, dn, p, true)?;
                 let (s_anchor, s_inward) = main_path.start_anchor();
-                attach_flange_on_path_end(
+                let (s_orig, s_norm) = resolve_anchor_frame(&s_anchor, &format!("{actual_body} Start"))?;
+                let s_resolved = PathAnchor::OriginNormal {
+                    origin: s_orig,
+                    normal: s_norm,
+                };
+                let (_, flg_occ) = attach_flange_on_path_end_placed(
                     std,
                     dn,
                     p,
                     &start_ftype,
                     &start_facing,
-                    &s_anchor,
+                    &s_resolved,
                     s_inward,
                     s_inward * gap,
                     id,
                     f_target,
                     &format!("{actual_body} FlangeStart"),
+                    !attach_rigid_end_joints,
                     lib_ctx,
                 )?;
+                if attach_rigid_end_joints {
+                    if let (Some(p_occ), Some(f_occ)) = (pipe_occ_id, flg_occ) {
+                        let fp = find_pipe_end_face_point(&actual_body, s_orig, Some(s_norm));
+                        if create_rigid_joint_on_face(
+                            p_occ,
+                            f_occ,
+                            fp,
+                            s_orig,
+                            s_norm,
+                            &format!("{actual_body} StartFlangeRigid"),
+                        ) {
+                            joints_created += 1;
+                        }
+                    }
+                }
                 start_flange_ok = true;
             }
 
             if use_end {
                 let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, dn, p, false)?;
                 let (e_anchor, e_inward) = main_path.end_anchor();
-                attach_flange_on_path_end(
+                let (e_orig, e_norm) = resolve_anchor_frame(&e_anchor, &format!("{actual_body} End"))?;
+                let e_resolved = PathAnchor::OriginNormal {
+                    origin: e_orig,
+                    normal: e_norm,
+                };
+                let (_, flg_occ) = attach_flange_on_path_end_placed(
                     std,
                     dn,
                     p,
                     &end_ftype,
                     &end_facing,
-                    &e_anchor,
+                    &e_resolved,
                     e_inward,
                     e_inward * gap,
                     id,
                     f_target,
                     &format!("{actual_body} FlangeEnd"),
+                    !attach_rigid_end_joints,
                     lib_ctx,
                 )?;
+                if attach_rigid_end_joints {
+                    if let (Some(p_occ), Some(f_occ)) = (pipe_occ_id, flg_occ) {
+                        let fp = find_pipe_end_face_point(&actual_body, e_orig, Some(e_norm));
+                        if create_rigid_joint_on_face(
+                            p_occ,
+                            f_occ,
+                            fp,
+                            e_orig,
+                            e_norm,
+                            &format!("{actual_body} EndFlangeRigid"),
+                        ) {
+                            joints_created += 1;
+                        }
+                    }
+                }
                 end_flange_ok = true;
             }
 
@@ -1708,20 +1945,41 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                 if let Some((ref b_path, b_dn, b_spec)) = branch_info {
                     let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, b_dn, p, false)?;
                     let (b_anchor, b_inward) = b_path.end_anchor();
-                    attach_flange_on_path_end(
+                    let (b_orig, b_norm) = resolve_anchor_frame(&b_anchor, &format!("{actual_body} BranchEnd"))?;
+                    let b_resolved = PathAnchor::OriginNormal {
+                        origin: b_orig,
+                        normal: b_norm,
+                    };
+                    let (_, flg_occ) = attach_flange_on_path_end_placed(
                         std,
                         b_dn,
                         p,
                         &end_ftype,
                         &end_facing,
-                        &b_anchor,
+                        &b_resolved,
                         b_inward,
                         b_inward * gap,
                         b_spec.id(),
                         f_target,
                         &format!("{actual_body} FlangeBranch"),
+                        !attach_rigid_end_joints,
                         lib_ctx,
                     )?;
+                    if attach_rigid_end_joints {
+                        if let (Some(p_occ), Some(f_occ)) = (pipe_occ_id, flg_occ) {
+                            let fp = find_pipe_end_face_point(&actual_body, b_orig, Some(b_norm));
+                            if create_rigid_joint_on_face(
+                                p_occ,
+                                f_occ,
+                                fp,
+                                b_orig,
+                                b_norm,
+                                &format!("{actual_body} BranchFlangeRigid"),
+                            ) {
+                                joints_created += 1;
+                            }
+                        }
+                    }
                     branch_flange_ok = true;
                 }
             }
@@ -1730,26 +1988,47 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                 if let Some((ref r_path, r_dn, r_spec, _, _)) = reducer_info {
                     let (_, end_ftype, end_facing, _) = resolve_end_flange_spec(std, r_dn, p, false)?;
                     let (r_anchor, r_inward) = r_path.end_anchor();
-                    attach_flange_on_path_end(
+                    let (r_orig, r_norm) = resolve_anchor_frame(&r_anchor, &format!("{actual_body} RedEnd"))?;
+                    let r_resolved = PathAnchor::OriginNormal {
+                        origin: r_orig,
+                        normal: r_norm,
+                    };
+                    let (_, flg_occ) = attach_flange_on_path_end_placed(
                         std,
                         r_dn,
                         p,
                         &end_ftype,
                         &end_facing,
-                        &r_anchor,
+                        &r_resolved,
                         r_inward,
                         r_inward * gap,
                         r_spec.id(),
                         f_target,
                         &format!("{actual_body} FlangeReducerEnd"),
+                        !attach_rigid_end_joints,
                         lib_ctx,
                     )?;
+                    if attach_rigid_end_joints {
+                        if let (Some(p_occ), Some(f_occ)) = (pipe_occ_id, flg_occ) {
+                            let fp = find_pipe_end_face_point(&actual_body, r_orig, Some(r_norm));
+                            if create_rigid_joint_on_face(
+                                p_occ,
+                                f_occ,
+                                fp,
+                                r_orig,
+                                r_norm,
+                                &format!("{actual_body} ReducerFlangeRigid"),
+                            ) {
+                                joints_created += 1;
+                            }
+                        }
+                    }
                     reducer_flange_ok = true;
                 }
             }
 
-            // 플랜지를 파이프와 결합(!sep)한 경우 결합 완료 후 배관 컴포넌트에 재질 적용 및 마무리
-            if !sep {
+            // 플랜지를 파이프와 결합(!use_sep_flanges)한 경우 결합 완료 후 배관 컴포넌트에 재질 적용 및 마무리
+            if !use_sep_flanges {
                 lib_ctx.apply_material_to_body(&actual_body)?;
                 lib_ctx.finish_parametric_component(pipe_comp_id);
             }
@@ -1758,13 +2037,15 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             log::log(
                 Level::Info,
                 &tr!(
-                    format!("경로 배관 라우팅 완료: {actual_body} (mode={}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag()),
-                    format!("Route pipe completed: {actual_body} (mode={}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
+                    format!("경로 배관 라우팅 완료: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag()),
+                    format!("Route pipe completed: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
                 ),
             );
             return Ok(json!({
                 "status": "ok",
                 "mode": main_path.mode_tag(),
+                "associative": is_associative,
+                "joints_created": joints_created,
                 "body": actual_body,
                 "path": path_info,
                 "material": lib_ctx.material_name(),
@@ -3015,6 +3296,17 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     let cut_pipe_enabled = p.cut_existing_pipe.unwrap_or(true);
     let include_gasket = p.include_gasket.unwrap_or(false);
     let gap = p.gasket_gap.unwrap_or(3.0).max(0.0);
+    let req_joint_mode = match p
+        .joint_mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("cylindrical") | Some("drag") => "cylindrical",
+        Some("rigid") | Some("fixed") => "rigid",
+        Some("none") | Some("off") => "none",
+        _ => "auto",
+    };
     let std_str = if std == Standard::Ks { "KS" } else { "ASME" };
 
     struct MidPipeCutInfo {
@@ -3031,6 +3323,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         tag: String,
         det_diam: Option<f64>,
         cut_info: Option<MidPipeCutInfo>,
+        host_body: Option<String>,
+        host_face_pt: Option<[f64; 3]>,
+        is_pipe_end: bool,
     }
 
     let mut targets: Vec<FlangeAttachTarget> = Vec::new();
@@ -3040,10 +3335,11 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     for (idx, t) in picked.into_iter().enumerate() {
         match t {
             PipePickTarget::PipeEnd {
+                body,
                 origin,
                 outward_normal,
                 detected_diameter_mm,
-                ..
+                face_point,
             } => {
                 if first_rim_diam.is_none() {
                     first_rim_diam = detected_diameter_mm;
@@ -3063,6 +3359,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                     tag,
                     det_diam: detected_diameter_mm,
                     cut_info: None,
+                    host_body: Some(body),
+                    host_face_pt: face_point,
+                    is_pipe_end: true,
                 });
             }
             PipePickTarget::PipeCylinder {
@@ -3093,6 +3392,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                         tag: "Start".to_string(),
                         det_diam: Some(detected_diameter_mm),
                         cut_info: None,
+                        host_body: Some(body),
+                        host_face_pt: None,
+                        is_pipe_end: true,
                     }),
                     "both" => {
                         targets.push(FlangeAttachTarget {
@@ -3104,6 +3406,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Start".to_string(),
                             det_diam: Some(detected_diameter_mm),
                             cut_info: None,
+                            host_body: Some(body.clone()),
+                            host_face_pt: None,
+                            is_pipe_end: true,
                         });
                         targets.push(FlangeAttachTarget {
                             anchor: PathAnchor::OriginNormal {
@@ -3114,25 +3419,41 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "End".to_string(),
                             det_diam: Some(detected_diameter_mm),
                             cut_info: None,
+                            host_body: Some(body),
+                            host_face_pt: None,
+                            is_pipe_end: true,
                         });
                     }
-                    "mid" => {
-                        let mid_pt = scale3(add3(seg_start, seg_end), 0.5);
+                    "mid" | "quarter_25" | "quarter_75" => {
+                        let ratio = match pos {
+                            "quarter_25" => 0.25,
+                            "quarter_75" => 0.75,
+                            _ => 0.5,
+                        };
+                        let tag_s = match pos {
+                            "quarter_25" => "Q25",
+                            "quarter_75" => "Q75",
+                            _ => "Mid",
+                        };
+                        let pt = add3(seg_start, scale3(sub3(seg_end, seg_start), ratio));
                         targets.push(FlangeAttachTarget {
                             anchor: PathAnchor::OriginNormal {
-                                origin: mid_pt,
+                                origin: pt,
                                 normal: axis_dir,
                             },
                             dir_sign: flip,
-                            tag: "Mid".to_string(),
+                            tag: tag_s.to_string(),
                             det_diam: Some(detected_diameter_mm),
                             cut_info: Some(MidPipeCutInfo {
-                                body,
+                                body: body.clone(),
                                 seg_start,
                                 seg_end,
-                                origin: mid_pt,
+                                origin: pt,
                                 axis_dir,
                             }),
+                            host_body: Some(body),
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     "click" => targets.push(FlangeAttachTarget {
@@ -3144,12 +3465,15 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                         tag: "Click".to_string(),
                         det_diam: Some(detected_diameter_mm),
                         cut_info: Some(MidPipeCutInfo {
-                            body,
+                            body: body.clone(),
                             seg_start,
                             seg_end,
                             origin: click_on_axis,
                             axis_dir,
                         }),
+                        host_body: Some(body),
+                        host_face_pt: None,
+                        is_pipe_end: false,
                     }),
                     "custom_t" => {
                         let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
@@ -3163,12 +3487,15 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Custom".to_string(),
                             det_diam: Some(detected_diameter_mm),
                             cut_info: Some(MidPipeCutInfo {
-                                body,
+                                body: body.clone(),
                                 seg_start,
                                 seg_end,
                                 origin: pt,
                                 axis_dir,
                             }),
+                            host_body: Some(body),
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     "end" => {
@@ -3183,6 +3510,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                                 tag: "NearEnd".to_string(),
                                 det_diam: Some(detected_diameter_mm),
                                 cut_info: None,
+                                host_body: Some(body),
+                                host_face_pt: None,
+                                is_pipe_end: true,
                             });
                         } else {
                             targets.push(FlangeAttachTarget {
@@ -3194,6 +3524,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                                 tag: "NearEnd".to_string(),
                                 det_diam: Some(detected_diameter_mm),
                                 cut_info: None,
+                                host_body: Some(body),
+                                host_face_pt: None,
+                                is_pipe_end: true,
                             });
                         }
                     }
@@ -3209,6 +3542,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                                 tag: "NearEnd".to_string(),
                                 det_diam: Some(detected_diameter_mm),
                                 cut_info: None,
+                                host_body: Some(body),
+                                host_face_pt: None,
+                                is_pipe_end: true,
                             });
                         } else if d_end <= end_snap_tol {
                             targets.push(FlangeAttachTarget {
@@ -3220,6 +3556,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                                 tag: "NearEnd".to_string(),
                                 det_diam: Some(detected_diameter_mm),
                                 cut_info: None,
+                                host_body: Some(body),
+                                host_face_pt: None,
+                                is_pipe_end: true,
                             });
                         } else {
                             targets.push(FlangeAttachTarget {
@@ -3231,12 +3570,15 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                                 tag: "MidPipe".to_string(),
                                 det_diam: Some(detected_diameter_mm),
                                 cut_info: Some(MidPipeCutInfo {
-                                    body,
+                                    body: body.clone(),
                                     seg_start,
                                     seg_end,
                                     origin: click_on_axis,
                                     axis_dir,
                                 }),
+                                host_body: Some(body),
+                                host_face_pt: None,
+                                is_pipe_end: false,
                             });
                         }
                     }
@@ -3260,6 +3602,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Start".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     "both" => {
@@ -3271,6 +3616,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Start".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                         targets.push(FlangeAttachTarget {
                             anchor: ea,
@@ -3278,6 +3626,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "End".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     "mid" => {
@@ -3288,6 +3639,23 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Mid".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
+                        });
+                    }
+                    "quarter_25" | "quarter_75" => {
+                        let ratio = if pos == "quarter_25" { 0.25 } else { 0.75 };
+                        let (a, dir) = resolved.custom_anchor(ratio);
+                        targets.push(FlangeAttachTarget {
+                            anchor: a,
+                            dir_sign: dir * flip,
+                            tag: if pos == "quarter_25" { "Q25" } else { "Q75" }.to_string(),
+                            det_diam: None,
+                            cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     "custom_t" => {
@@ -3299,6 +3667,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "Custom".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                     _ => {
@@ -3309,6 +3680,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                             tag: "End".to_string(),
                             det_diam: None,
                             cut_info: None,
+                            host_body: None,
+                            host_face_pt: None,
+                            is_pipe_end: false,
                         });
                     }
                 }
@@ -3320,6 +3694,8 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     let mut resolved_dns: Vec<u16> = Vec::new();
     let mut pipe_cut_done = false;
     let mut any_pair_created = false;
+    let mut joints_created = 0usize;
+    let mut last_joint_mode: &'static str = "none";
     let mut cut_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut used_doc_names = collect_existing_document_names();
 
@@ -3329,6 +3705,9 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
         tag,
         det_diam,
         cut_info,
+        host_body,
+        host_face_pt,
+        is_pipe_end,
     }) in targets.into_iter().enumerate()
     {
         let dn = if auto_dn {
@@ -3516,8 +3895,30 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
             normal: a_norm,
         };
 
+        let eff_joint_mode: &'static str = if lib_ctx.is_preview {
+            "none"
+        } else {
+            match req_joint_mode {
+                "none" => "none",
+                "rigid" => "rigid",
+                "cylindrical" => "cylindrical",
+                _ => {
+                    if is_pipe_end {
+                        "rigid"
+                    } else if cut_info.is_some() {
+                        "cylindrical"
+                    } else {
+                        "none"
+                    }
+                }
+            }
+        };
+        let use_joint = eff_joint_mode != "none";
+        last_joint_mode = eff_joint_mode;
+        let mut group_occs: Vec<u64> = Vec::new();
+
         if effective_pair {
-            let b1 = attach_flange_on_path_end(
+            let (b1, o1) = attach_flange_on_path_end_placed(
                 std,
                 dn,
                 p,
@@ -3529,9 +3930,10 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 pipe_id,
                 None,
                 &format!("{base_label} A"),
+                !use_joint,
                 lib_ctx,
             )?;
-            let b2 = attach_flange_on_path_end(
+            let (b2, o2) = attach_flange_on_path_end_placed(
                 std,
                 dn,
                 p,
@@ -3543,12 +3945,19 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 pipe_id,
                 None,
                 &format!("{base_label} B"),
+                !use_joint,
                 lib_ctx,
             )?;
             created_bodies.push(b1);
             created_bodies.push(b2);
+            if let Some(id1) = o1 {
+                group_occs.push(id1);
+            }
+            if let Some(id2) = o2 {
+                group_occs.push(id2);
+            }
             if include_gasket && gap >= 0.3 {
-                if let Some(gb) = routing::create_ring_gasket(
+                if let Some((gb, go)) = routing::create_ring_gasket_placed(
                     std,
                     rating,
                     dn,
@@ -3558,13 +3967,17 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                     effective_user_off,
                     gap,
                     &unique_tag,
+                    !use_joint,
                     lib_ctx,
                 )? {
                     created_bodies.push(gb);
+                    if let Some(gid) = go {
+                        group_occs.push(gid);
+                    }
                 }
             }
         } else {
-            let b = attach_flange_on_path_end(
+            let (b, o1) = attach_flange_on_path_end_placed(
                 std,
                 dn,
                 p,
@@ -3576,12 +3989,16 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 pipe_id,
                 None,
                 &base_label,
+                !use_joint,
                 lib_ctx,
             )?;
             created_bodies.push(b);
+            if let Some(id1) = o1 {
+                group_occs.push(id1);
+            }
             if include_gasket && gap >= 0.3 {
                 // 단일 플랜지 가스켓 면 바깥쪽(-dir_sign 방향)에 링 가스켓 부착
-                if let Some(gb) = routing::create_ring_gasket(
+                if let Some((gb, go)) = routing::create_ring_gasket_placed(
                     std,
                     rating,
                     dn,
@@ -3591,9 +4008,62 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                     effective_user_off - dir_sign * (gap * 0.5),
                     gap,
                     &unique_tag,
+                    !use_joint,
                     lib_ctx,
                 )? {
                     created_bodies.push(gb);
+                    if let Some(gid) = go {
+                        group_occs.push(gid);
+                    }
+                }
+            }
+        }
+
+        // SolidCraft v0.62+ 조인트 연동 (끝단 강체 추적 또는 중간 뷰포트 드래그+360° 회전 원통 조인트)
+        if use_joint {
+            if let Some(&primary_occ) = group_occs.first() {
+                let host_occ = host_body
+                    .as_deref()
+                    .map(find_occurrence_for_body)
+                    .unwrap_or(0);
+                let placed_pt = add3(a_orig, scale3(a_norm, effective_user_off));
+                let joint_ok = if eff_joint_mode == "cylindrical" {
+                    let slide_limits = cut_info.as_ref().map(|ci| {
+                        let seg_len = dist3(ci.seg_start, ci.seg_end);
+                        let t_cur = dot3(sub3(placed_pt, ci.seg_start), ci.axis_dir);
+                        let half_w = (mid_cut_rel_max - mid_cut_rel_min).abs() * 0.5;
+                        let lo = -((t_cur - half_w).max(0.0));
+                        let hi = ((seg_len - t_cur) - half_w).max(0.0);
+                        (lo, hi)
+                    });
+                    create_cylindrical_joint_along_axis(
+                        host_occ,
+                        primary_occ,
+                        placed_pt,
+                        a_norm,
+                        slide_limits,
+                        &format!("{base_label} SlideSpin"),
+                    )
+                } else {
+                    let fp = host_face_pt.or_else(|| {
+                        host_body.as_deref().and_then(|hb| {
+                            find_pipe_end_face_point(hb, a_orig, Some(a_norm))
+                        })
+                    });
+                    create_rigid_joint_on_face(
+                        host_occ,
+                        primary_occ,
+                        fp,
+                        placed_pt,
+                        a_norm,
+                        &format!("{base_label} Rigid"),
+                    )
+                };
+                if joint_ok {
+                    joints_created += 1;
+                    if group_occs.len() >= 2 {
+                        let _ = create_rigid_group(&group_occs);
+                    }
                 }
             }
         }
@@ -3602,14 +4072,16 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
     log::log(
         Level::Info,
         &tr!(
-            format!("경로 플랜지 부착 완료: {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies),
-            format!("Attached flange(s): {:?} (mode={mode_tag}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies)
+            format!("경로 플랜지 부착 완료: {:?} (mode={mode_tag}, joint={last_joint_mode}/{joints_created}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies),
+            format!("Attached flange(s): {:?} (mode={mode_tag}, joint={last_joint_mode}/{joints_created}, dns={resolved_dns:?}, pair={any_pair_created}, pipe_cut={pipe_cut_done}, gasket={include_gasket})", created_bodies)
         ),
     );
     Ok(json!({
         "status": "ok",
         "entry": "attach-flange",
         "mode": mode_tag,
+        "joint_mode": last_joint_mode,
+        "joints_created": joints_created,
         "detected_dns": resolved_dns,
         "circular_rim_diameter_mm": first_rim_diam,
         "material": lib_ctx.material_name(),
@@ -3663,6 +4135,17 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     let gap = p.gasket_gap.unwrap_or(2.0).max(0.0);
     let stem_angle_deg = p.stem_angle_deg.unwrap_or(0.0);
     let include_gasket = p.include_gasket.unwrap_or(false);
+    let req_joint_mode = match p
+        .joint_mode
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("cylindrical") | Some("drag") => "cylindrical",
+        Some("rigid") | Some("fixed") => "rigid",
+        Some("none") | Some("off") => "none",
+        _ => "auto",
+    };
     let mating_mode: &'static str = match p
         .mating_flange_type
         .as_deref()
@@ -3707,6 +4190,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         is_rim: bool,
         detected_diam: Option<f64>,
         cut_pipe_info: Option<ValveCutInfo>,
+        host_body: Option<String>,
+        host_face_pt: Option<[f64; 3]>,
     }
 
     let total_picks = picked.len();
@@ -3714,10 +4199,11 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     for target in picked {
         let pick = match target {
             PipePickTarget::PipeEnd {
+                body,
                 origin,
                 outward_normal,
                 detected_diameter_mm,
-                ..
+                face_point,
             } => ValveAnchorPick {
                 anchor: PathAnchor::OriginNormal {
                     origin,
@@ -3727,6 +4213,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 is_rim: true,
                 detected_diam: detected_diameter_mm,
                 cut_pipe_info: None,
+                host_body: Some(body),
+                host_face_pt: face_point,
             },
             PipePickTarget::PipeCylinder {
                 body,
@@ -3740,6 +4228,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                     "start" => seg_start,
                     "end" => seg_end,
                     "mid" => scale3(add3(seg_start, seg_end), 0.5),
+                    "quarter_25" => add3(seg_start, scale3(sub3(seg_end, seg_start), 0.25)),
+                    "quarter_75" => add3(seg_start, scale3(sub3(seg_end, seg_start), 0.75)),
                     "custom_t" => {
                         let tratio = p.custom_t_ratio.unwrap_or(0.5).clamp(0.0, 1.0);
                         add3(seg_start, scale3(sub3(seg_end, seg_start), tratio))
@@ -3756,11 +4246,13 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                     is_rim: false,
                     detected_diam: Some(detected_diameter_mm),
                     cut_pipe_info: Some(ValveCutInfo {
-                        body,
+                        body: body.clone(),
                         seg_start,
                         seg_end,
                         axis_dir,
                     }),
+                    host_body: Some(body),
+                    host_face_pt: None,
                 }
             }
             PipePickTarget::Path(raw_path) => {
@@ -3775,6 +4267,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 let a = match pos {
                     "start" => resolved.start_anchor().0,
                     "end" => resolved.end_anchor().0,
+                    "quarter_25" => resolved.custom_anchor(0.25).0,
+                    "quarter_75" => resolved.custom_anchor(0.75).0,
                     "custom_t" => resolved.custom_anchor(p.custom_t_ratio.unwrap_or(0.5)).0,
                     _ => resolved.mid_anchor().0,
                 };
@@ -3784,6 +4278,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                     is_rim: false,
                     detected_diam: None,
                     cut_pipe_info: None,
+                    host_body: None,
+                    host_face_pt: None,
                 }
             }
         };
@@ -3800,6 +4296,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     let mut created: Vec<String> = Vec::new();
     let mut resolved_dns: Vec<u16> = Vec::new();
     let mut any_pipe_cut = false;
+    let mut joints_created = 0usize;
+    let mut last_joint_mode: &'static str = "none";
     let mut primary_mode_tag = "edge_path";
     let mut first_ftf = 0.0_f64;
     let mut first_mating_ft: &'static str = "none";
@@ -3812,6 +4310,8 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         is_rim,
         detected_diam,
         cut_pipe_info,
+        host_body,
+        host_face_pt,
     }) in picks.into_iter().enumerate()
     {
         if v_idx == 0 {
@@ -4044,6 +4544,26 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             bolt_spec: Some(&bolt_spec),
         };
 
+        let eff_joint_mode: &'static str = if lib_ctx.is_preview {
+            "none"
+        } else {
+            match req_joint_mode {
+                "none" => "none",
+                "rigid" => "rigid",
+                "cylindrical" => "cylindrical",
+                _ => {
+                    if is_rim {
+                        "rigid"
+                    } else {
+                        "cylindrical"
+                    }
+                }
+            }
+        };
+        let use_joint = eff_joint_mode != "none";
+        last_joint_mode = eff_joint_mode;
+        let mut group_occs: Vec<u64> = Vec::new();
+
         let valve_sc_rel = format!("valves/{vtype}.sc");
         let valve_cfg = format!("{std_str}_{rating}_DN{dn}");
         let valve_sc_opt = if allow_valve_sc {
@@ -4058,11 +4578,12 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
             None
         };
 
-        let valve_body: String = if let Some(item) = valve_sc_opt {
+        let (valve_body, valve_occ): (String, Option<u64>) = if let Some(item) = valve_sc_opt {
             lib_ctx.place_at_frame(&item, valve_center, a_norm, stem_angle_deg)?;
-            item.name
+            let oid = item.occ_id();
+            (item.name, oid)
         } else {
-            let comp_id = lib_ctx.begin_parametric_component_with_bom(
+            let comp_occ = lib_ctx.begin_parametric_component_with_bom_opts(
                 &v_label,
                 &v_pn,
                 &v_desc,
@@ -4070,7 +4591,10 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 tr!("밸브", "Valve"),
                 None,
                 Some(&bolt_spec),
+                !use_joint,
             )?;
+            let comp_id = comp_occ.map(|(cid, _)| cid);
+            let occ_id = comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
             let valve_body: String;
             if vtype == "butterfly" {
@@ -4279,13 +4803,16 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
 
             lib_ctx.apply_material_to_body(&valve_body)?;
             lib_ctx.finish_parametric_component(comp_id);
-            valve_body
+            (valve_body, occ_id)
         };
 
         created.push(valve_body);
+        if let Some(vid) = valve_occ {
+            group_occs.push(vid);
+        }
 
         if let Some(mating_ft) = effective_mating_ft {
-            let f_in = attach_flange_on_path_end(
+            let (f_in, o_in) = attach_flange_on_path_end_placed(
                 std,
                 dn,
                 p,
@@ -4297,9 +4824,10 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 pipe_id,
                 None,
                 &format!("{v_label} MatingFlangeIn"),
+                !use_joint,
                 lib_ctx,
             )?;
-            let f_out = attach_flange_on_path_end(
+            let (f_out, o_out) = attach_flange_on_path_end_placed(
                 std,
                 dn,
                 p,
@@ -4311,15 +4839,22 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                 pipe_id,
                 None,
                 &format!("{v_label} MatingFlangeOut"),
+                !use_joint,
                 lib_ctx,
             )?;
             created.push(f_in);
             created.push(f_out);
+            if let Some(oid) = o_in {
+                group_occs.push(oid);
+            }
+            if let Some(oid) = o_out {
+                group_occs.push(oid);
+            }
 
             if include_gasket && gap >= 0.3 {
                 let g_in_tag = if total_picks == 1 { "In".to_string() } else { format!("In{}", v_idx + 1) };
                 let g_out_tag = if total_picks == 1 { "Out".to_string() } else { format!("Out{}", v_idx + 1) };
-                if let Some(g_in) = routing::create_ring_gasket(
+                if let Some((g_in, go_in)) = routing::create_ring_gasket_placed(
                     std,
                     rating,
                     dn,
@@ -4329,11 +4864,15 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                     v_off - half_l - gap * 0.5,
                     gap,
                     &g_in_tag,
+                    !use_joint,
                     lib_ctx,
                 )? {
                     created.push(g_in);
+                    if let Some(gid) = go_in {
+                        group_occs.push(gid);
+                    }
                 }
-                if let Some(g_out) = routing::create_ring_gasket(
+                if let Some((g_out, go_out)) = routing::create_ring_gasket_placed(
                     std,
                     rating,
                     dn,
@@ -4343,9 +4882,63 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                     v_off + half_l + gap * 0.5,
                     gap,
                     &g_out_tag,
+                    !use_joint,
                     lib_ctx,
                 )? {
                     created.push(g_out);
+                    if let Some(gid) = go_out {
+                        group_occs.push(gid);
+                    }
+                }
+            }
+        }
+
+        // SolidCraft v0.62+ 조인트 연동:
+        // - cylindrical: 뷰포트에서 밸브를 직접 잡고 배관 축 이동 + 핸드휠/레버 360° 회전!
+        //   (양쪽 상대 플랜지 + 가스켓도 joint.rigid_group으로 묶여 일체로 함께 이동/회전)
+        // - rigid: 파이프 끝단/가이드 바디 크기 변경 시 밸브와 상대 플랜지가 함께 이동
+        if use_joint {
+            if let Some(v_occ) = valve_occ {
+                let host_occ = host_body
+                    .as_deref()
+                    .map(find_occurrence_for_body)
+                    .unwrap_or(0);
+                let joint_ok = if eff_joint_mode == "cylindrical" {
+                    let slide_limits = cut_pipe_info.as_ref().map(|ci| {
+                        let seg_len = dist3(ci.seg_start, ci.seg_end);
+                        let t_cur = dot3(sub3(valve_center, ci.seg_start), ci.axis_dir);
+                        let lo = -((t_cur - valve_half_cut).max(0.0));
+                        let hi = ((seg_len - t_cur) - valve_half_cut).max(0.0);
+                        (lo, hi)
+                    });
+                    create_cylindrical_joint_along_axis(
+                        host_occ,
+                        v_occ,
+                        valve_center,
+                        a_norm,
+                        slide_limits,
+                        &format!("{v_label} SlideSpin"),
+                    )
+                } else {
+                    let fp = host_face_pt.or_else(|| {
+                        host_body.as_deref().and_then(|hb| {
+                            find_pipe_end_face_point(hb, a_orig, Some(a_norm))
+                        })
+                    });
+                    create_rigid_joint_on_face(
+                        host_occ,
+                        v_occ,
+                        fp,
+                        valve_center,
+                        a_norm,
+                        &format!("{v_label} Rigid"),
+                    )
+                };
+                if joint_ok {
+                    joints_created += 1;
+                    if group_occs.len() >= 2 {
+                        let _ = create_rigid_group(&group_occs);
+                    }
                 }
             }
         }
@@ -4355,14 +4948,16 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
     log::log(
         Level::Info,
         &tr!(
-            format!("밸브 일괄 삽입 완료: {total_picks}개 (mode={primary_mode_tag}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})"),
-            format!("Inserted {total_picks} valve(s) (mode={primary_mode_tag}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})")
+            format!("밸브 일괄 삽입 완료: {total_picks}개 (mode={primary_mode_tag}, joint={last_joint_mode}/{joints_created}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})"),
+            format!("Inserted {total_picks} valve(s) (mode={primary_mode_tag}, joint={last_joint_mode}/{joints_created}, dns={resolved_dns:?}, mating={first_mating_ft}, pipe_cut={any_pipe_cut}, bodies={created:?})")
         ),
     );
     Ok(json!({
         "status": "ok",
         "entry": "insert-valve",
         "mode": primary_mode_tag,
+        "joint_mode": last_joint_mode,
+        "joints_created": joints_created,
         "dn": primary_dn,
         "detected_dns": resolved_dns,
         "valves_inserted": total_picks,
