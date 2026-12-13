@@ -1,6 +1,7 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.6.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.7.0 (craft:plugin@0.2.0)
 
 mod dialog;
+mod edit_pipe;
 mod library;
 mod panel;
 mod path;
@@ -43,7 +44,7 @@ struct PipingPlugin;
 
 export!(PipingPlugin);
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct UnifiedParams {
     #[serde(default)]
     pub(crate) category: Option<String>,
@@ -160,6 +161,15 @@ pub(crate) struct UnifiedParams {
     pub(crate) stem_angle_deg: Option<f64>,
     #[serde(default)]
     pub(crate) joint_mode: Option<String>,
+    // 기존 배관 경로 수정 (`edit-pipe`)
+    #[serde(default)]
+    pub(crate) elbow_action: Option<String>,
+    #[serde(default)]
+    pub(crate) spec_action: Option<String>,
+    #[serde(default)]
+    pub(crate) path_edit_mode: Option<String>,
+    #[serde(default)]
+    pub(crate) new_path_selection: Option<Vec<Value>>,
     // 파이프 끝단 이어 붙이기 (`extend-pipe`)
     #[serde(default)]
     pub(crate) extend_type: Option<String>,
@@ -287,7 +297,7 @@ pub(crate) fn run_cmd(command: &str, args: Value) -> Result<Value, PluginError> 
 // ============================================================================
 // 1. 배관 파이프 (전체 길이 포함 플랜지 + 양단 개별 옵션 + 관통 볼트홀)
 // ============================================================================
-fn resolve_end_flange_spec(
+pub(crate) fn resolve_end_flange_spec(
     std: Standard,
     dn: u16,
     p: &UnifiedParams,
@@ -759,7 +769,7 @@ fn parse_line_num(id: &str) -> Option<u32> {
 
 /// 사용자가 직사각형/연속선에서 선을 임의 순서(예: l3, l4, l2, l1 또는 l3, l4, l2)로 클릭해도
 /// 평행한 마주보는 선끼리 필렛이 시도되지 않도록 실제 연결(인접) 순서대로 자동 정렬합니다.
-fn reorder_connected_curves(curves: &[String]) -> Vec<String> {
+pub(crate) fn reorder_connected_curves(curves: &[String]) -> Vec<String> {
     // 1) 중복 제거 (클릭 순서 유지)
     let mut dedup: Vec<String> = Vec::with_capacity(curves.len());
     for c in curves {
@@ -4993,6 +5003,7 @@ impl Guest for PipingPlugin {
 
         let result = match entry.as_str() {
             "route-pipe" => route_pipe_entry(&p, &mut lib_ctx),
+            "edit-pipe" => edit_pipe::edit_pipe_entry(&p, &mut lib_ctx),
             "attach-flange" => attach_flange_entry(&p, &mut lib_ctx),
             "insert-valve" => insert_valve_entry(&p, &mut lib_ctx),
             "extend-pipe" => routing::extend_pipe_entry(&p, &mut lib_ctx),

@@ -1,0 +1,29 @@
+{
+  "entry": "edit-pipe",
+  "description": "In-place add 1.5D LR elbows to planar corners of an existing 3-axis associative GuideBox pipe while preserving associativity",
+  "design": "fixtures/routed_3d_assoc_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "Pipe3DAssoc", "index": 0, "point": [150.0, 0.0, 230.25]}
+    ],
+    "elbow_action": "apply_all",
+    "pipe_elbow_radius": "lr",
+    "spec_action": "keep"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "edit-pipe",
+        "elbow_action": "apply_all",
+        "elbow_corners": 2,
+        "associative": true,
+        "converted_to_3d": false,
+        "dn": 50
+      }
+    },
+    "model": {
+      "body_count": 2
+    }
+  }
+}

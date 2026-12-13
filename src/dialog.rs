@@ -10,10 +10,11 @@
 use serde_json::{json, Map, Value};
 
 use crate::craft::plugin::types::PluginError;
+use crate::edit_pipe::discover_pipe_from_selection;
 use crate::path::{
     dist3, dot3, orthonormal_frame, resolve_pipe_targets, sub3, PipePickTarget, ResolvedPath,
 };
-use crate::specs::{detect_dn_from_diameter, find_flange, find_valve, Standard};
+use crate::specs::{detect_dn_from_diameter, find_fitting, find_flange, find_valve, Standard};
 use crate::{parse_dn, parse_standard, run_cmd, UnifiedParams};
 
 macro_rules! tr_dlg {
@@ -761,6 +762,163 @@ fn build_flange_patches(p: &UnifiedParams) -> Map<String, Value> {
     patches
 }
 
+fn build_edit_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
+    let mut patches = Map::new();
+    let Some(sel) = p.path_selection.as_ref().filter(|v| !v.is_empty()) else {
+        patches.insert(
+            "path_selection".into(),
+            json!({
+                "hint": tr_dlg!(
+                    "수정할 기존 배관의 면·모서리·바디를 선택하면 현재 관경(DN), 코너 수, 엘보우 상태가 실시간 표시됩니다.",
+                    "Pick a face, edge, or body of an existing pipe to inspect its DN, corner count, and elbow status live."
+                )
+            }),
+        );
+        return patches;
+    };
+
+    let Ok((pipe, click_pt)) = discover_pipe_from_selection(sel) else {
+        patches.insert(
+            "path_selection".into(),
+            json!({
+                "hint": tr_dlg!(
+                    "선택한 바디에서 `배관 라우팅` 피처를 찾지 못했습니다. 기존 배관 본체를 선택해 주세요.",
+                    "No routed pipe feature found on selection. Please select an existing routed pipe body."
+                )
+            }),
+        );
+        return patches;
+    };
+
+    let total_c = pipe.corners.len();
+    let elbow_c = pipe
+        .corners
+        .iter()
+        .filter(|c| c.existing_radius_mm.is_some())
+        .count();
+    let trans_c = pipe.corners.iter().filter(|c| c.is_3d_transition).count();
+    let sharp_planar_c = total_c.saturating_sub(elbow_c + trans_c);
+    let mode_badge = if pipe.is_3d_sketch_pipe {
+        tr_dlg!("[3D 스케치]", "[3D Sketch]")
+    } else if pipe.is_associative {
+        tr_dlg!("[3축 연동]", "[3-Axis Assoc]")
+    } else {
+        tr_dlg!("[2D 스케치]", "[2D Sketch]")
+    };
+
+    patches.insert(
+        "path_selection".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!(
+                    "감지: Ø{:.1}mm (DN{}) {} | 코너 {}개 (엘보우 {} · 직각 {} · 3D전환 {})",
+                    pipe.od_mm, pipe.detected_dn, mode_badge, total_c, elbow_c, sharp_planar_c, trans_c
+                ),
+                format!(
+                    "Detected: Ø{:.1}mm (DN{}) {} | {} corner(s) ({} elbow · {} sharp · {} 3D-trans)",
+                    pipe.od_mm, pipe.detected_dn, mode_badge, total_c, elbow_c, sharp_planar_c, trans_c
+                )
+            )
+        }),
+    );
+
+    let active_dn = if p.spec_action.as_deref() == Some("update") {
+        parse_dn("dn", &p.dn, "50").unwrap_or(pipe.detected_dn)
+    } else {
+        pipe.detected_dn
+    };
+    if let Some(fit) = find_fitting(active_dn) {
+        let sr = fit.sr_radius.unwrap_or(fit.lr_radius * (2.0 / 3.0));
+        patches.insert(
+            "pipe_elbow_radius".into(),
+            json!({
+                "hint": tr_dlg!(
+                    format!("DN{} 기준: 1.5D LR = {:.1}mm · 1D SR = {:.1}mm", active_dn, fit.lr_radius, sr),
+                    format!("DN{} radii: 1.5D LR = {:.1}mm · 1D SR = {:.1}mm", active_dn, fit.lr_radius, sr)
+                )
+            }),
+        );
+    }
+
+    let action = p.elbow_action.as_deref().unwrap_or("apply_all");
+    let action_hint = match action {
+        "nearest_corner" => {
+            if let Some(cp) = click_pt {
+                if let Some(nc) = pipe.corners.iter().min_by(|a, b| {
+                    dist3(a.vertex_3d, cp)
+                        .partial_cmp(&dist3(b.vertex_3d, cp))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }) {
+                    let cur_s = match nc.existing_radius_mm {
+                        Some(r) => tr_dlg!(format!("현재 R={r:.1}mm"), format!("current R={r:.1}mm")),
+                        None => tr_dlg!("현재 직각(마이터)".to_string(), "current sharp miter".to_string()),
+                    };
+                    tr_dlg!(
+                        format!(
+                            "★ 클릭 최근접 코너 #{} 대상 ({cur_s}, 최대 안전 R={:.1}mm)",
+                            nc.global_idx + 1,
+                            nc.max_safe_radius_mm
+                        ),
+                        format!(
+                            "★ Nearest corner #{} targeted ({cur_s}, max safe R={:.1}mm)",
+                            nc.global_idx + 1,
+                            nc.max_safe_radius_mm
+                        )
+                    )
+                } else {
+                    tr_dlg!(
+                        "수정 가능한 코너가 없습니다.".to_string(),
+                        "No editable corners found on this pipe.".to_string()
+                    )
+                }
+            } else {
+                tr_dlg!(
+                    "코너 #1을 대상으로 수정합니다 (뷰포트에서 원하는 모서리 근처를 클릭하면 자동 선택).".to_string(),
+                    "Targets corner #1 (click near a specific bend in the viewport to auto-target it).".to_string()
+                )
+            }
+        }
+        "convert_3d_all_elbows" => tr_dlg!(
+            format!(
+                "★ 3D 전환 코너({}개) 포함 전체 {}개 코너를 단일 3D 원호 엘보우로 변환합니다 (가이드 바디 연동은 해제되며 이후에도 재수정 가능).",
+                trans_c, total_c
+            ),
+            format!(
+                "★ Converts all {} corner(s) (including {} 3D transition(s)) into one smooth 3D arc route (detaches guide-body link; remains re-editable).",
+                total_c, trans_c
+            )
+        ),
+        "revert_miter" => tr_dlg!(
+            "기존 엘보우 원호를 제거하고 깔끔한 직각(마이터) 코너로 복원합니다 (3축 연동 유지).".to_string(),
+            "Removes existing elbow arcs and restores clean sharp miter corners (preserves 3-axis associativity).".to_string()
+        ),
+        "keep" => tr_dlg!(
+            "기존 엘보우 형상은 그대로 유지하고 관경·재질·경로 합류·끝단 플랜지만 적용합니다.".to_string(),
+            "Keeps existing elbows unchanged; applies only spec/material/path/end-flange changes.".to_string()
+        ),
+        _ => {
+            if pipe.is_associative && trans_c > 0 {
+                tr_dlg!(
+                    format!(
+                        "✓ 동일 평면 코너에 인플레이스 엘보우를 적용합니다(3축 연동 유지). 3D 전환 코너({trans_c}개)까지 둥글게 하려면 '전 코너 3D 엘보우 변환'을 선택하세요."
+                    ),
+                    format!(
+                        "✓ Updates planar corners in-place (keeps 3-axis associativity). Choose 'Convert All 3D Corners' to also round {trans_c} 3D transition corner(s)."
+                    )
+                )
+            } else {
+                tr_dlg!(
+                    "✓ 기존 배관을 삭제하지 않고 인플레이스로 모든 코너 엘보우를 추가/변경합니다.".to_string(),
+                    "✓ Adds/updates all corner elbows in-place without deleting the pipe.".to_string()
+                )
+            }
+        }
+    };
+    patches.insert("elbow_action".into(), json!({ "hint": action_hint }));
+
+    patches
+}
+
 /// `dialog-provider.update-fields` 진입점.
 /// 읽기 전용으로 빠르게 힌트 패치만 반환하며 어떤 오류에서도 대화상자를 막지 않도록 `{}`로 안전 폴백합니다.
 pub fn handle_update_fields(entry: &str, values_json: &str) -> Result<String, PluginError> {
@@ -770,6 +928,7 @@ pub fn handle_update_fields(entry: &str, values_json: &str) -> Result<String, Pl
     let patches = match entry {
         "insert-valve" => build_valve_patches(&p),
         "attach-flange" => build_flange_patches(&p),
+        "edit-pipe" => build_edit_pipe_patches(&p),
         _ => Map::new(),
     };
     Ok(Value::Object(patches).to_string())

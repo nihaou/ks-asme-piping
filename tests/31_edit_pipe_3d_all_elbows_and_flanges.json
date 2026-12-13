@@ -1,0 +1,33 @@
+{
+  "entry": "edit-pipe",
+  "description": "Convert non-planar 3D GuideBox pipe to smooth all-corner 3D circular elbows (including 3D face-transition bend) and post-add rigid-jointed end flanges",
+  "design": "fixtures/routed_3d_assoc_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "Pipe3DAssoc", "index": 0, "point": [150.0, 0.0, 230.25]}
+    ],
+    "elbow_action": "convert_3d_all_elbows",
+    "pipe_elbow_radius": "lr",
+    "spec_action": "keep",
+    "add_end_flange": true,
+    "end_flange_sides": "both",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "edit-pipe",
+        "elbow_action": "convert_3d_all_elbows",
+        "elbow_corners": 3,
+        "converted_to_3d": true,
+        "start_flange": true,
+        "end_flange": true,
+        "joints_created": 2
+      }
+    },
+    "model": {
+      "body_count": 4
+    }
+  }
+}

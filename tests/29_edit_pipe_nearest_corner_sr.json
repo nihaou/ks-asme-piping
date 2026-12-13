@@ -1,0 +1,29 @@
+{
+  "entry": "edit-pipe",
+  "description": "Edit only the single corner nearest to viewport click point (corner #1 at (350,0,0)) with 1.0D SR elbow",
+  "design": "fixtures/routed_miter_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "Pipe KS DN50 SCHSPP", "index": 0, "point": [345.0, 10.0, 0.0]}
+    ],
+    "elbow_action": "nearest_corner",
+    "pipe_elbow_radius": "sr",
+    "spec_action": "keep"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "edit-pipe",
+        "elbow_action": "nearest_corner",
+        "elbow_corners": 1,
+        "total_corners": 2,
+        "spec_changed": false,
+        "dn": 50
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

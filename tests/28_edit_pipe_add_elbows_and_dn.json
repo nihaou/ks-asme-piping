@@ -1,0 +1,34 @@
+{
+  "entry": "edit-pipe",
+  "description": "In-place add 1.5D LR elbows to all corners AND resize DN50 -> DN80 SUS304 on an existing 2D miter pipe",
+  "design": "fixtures/routed_miter_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "Pipe KS DN50 SCHSPP", "index": 0, "point": [175.0, 30.25, 0.0]}
+    ],
+    "elbow_action": "apply_all",
+    "pipe_elbow_radius": "lr",
+    "spec_action": "update",
+    "standard": "ks",
+    "dn": "80",
+    "schedule_ks": "SPP",
+    "material": "sus304"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "edit-pipe",
+        "elbow_action": "apply_all",
+        "elbow_corners": 2,
+        "spec_changed": true,
+        "dn": 80,
+        "od_mm": 89.1,
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 1
+    }
+  }
+}

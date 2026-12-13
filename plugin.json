@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.6.0",
+ "version": "0.7.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "스케치·3축 연동 3D 모서리 배관 라우팅, 뷰포트 드래그·360° 회전 조인트 밸브/플랜지 삽입, 끝단 연장·분기(Tap), 경로 형강, PBR 재질 및 실시간 BOM 합산을 지원하는 KS/ASME 플러그인입니다.",
+ "description": "스케치·3축 연동 3D 모서리 배관 라우팅, 기존 배관 경로·엘보우·3D 전환 코너·관경 인플레이스 수정, 뷰포트 드래그 조인트 밸브/플랜지, 연장·분기, 형강 및 실시간 BOM을 지원하는 KS/ASME 플러그인입니다.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -499,6 +499,43 @@
     }
    ],
    "default": "auto"
+  },
+  "pick_pipe_edit": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge",
+     "body"
+    ]
+   }
+  },
+  "edit_corner_elbow_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "keep",
+     "title": "현재 상태 유지"
+    },
+    {
+     "const": "lr",
+     "title": "롱 엘보우 (1.5D LR)"
+    },
+    {
+     "const": "sr",
+     "title": "숏 엘보우 (1.0D SR)"
+    },
+    {
+     "const": "custom",
+     "title": "사용자 반경 (mm)"
+    },
+    {
+     "const": "miter",
+     "title": "직각 (마이터 복원)"
+    }
+   ],
+   "default": "keep"
   }
  },
  "runtime": {
@@ -509,6 +546,7 @@
     "icon": "icons/piping.svg",
     "entries": [
      "route-pipe",
+     "edit-pipe",
      "attach-flange",
      "insert-valve",
      "extend-pipe",
@@ -1344,6 +1382,450 @@
      "x-solidcraft-icon": "icons/route_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "x-solidcraft-submit-label": "배관 라우팅 생성"
+    }
+   },
+   {
+    "name": "edit-pipe",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS·ASME 배관 경로 수정"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "배관 경로 수정",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "KS·ASME 기존 배관 경로·엘보우 수정",
+     "x-solidcraft-submit-label": "배관 수정 적용",
+     "x-solidcraft-field-order": "declared",
+     "x-solidcraft-icon": "icons/edit_pipe.svg",
+     "x-solidcraft-sections": "collapsible",
+     "properties": {
+      "path_selection": {
+       "x-solidcraft-section": "1. 수정 대상 배관 및 코너 엘보우",
+       "$ref": "#/$defs/pick_pipe_edit",
+       "title": "수정할 기존 배관 선택 (면·모서리·바디)",
+       "minItems": 1,
+       "maxItems": 1
+      },
+      "elbow_action": {
+       "type": "string",
+       "title": "엘보우 수정 방식",
+       "oneOf": [
+        {
+         "const": "apply_all",
+         "title": "모든 평면 코너 엘보우 추가 / 반경 변경 (3축 연동 유지)"
+        },
+        {
+         "const": "nearest_corner",
+         "title": "클릭 지점 최근접 코너 1개만 수정"
+        },
+        {
+         "const": "per_corner",
+         "title": "코너 번호별 개별 지정 (1~6번)"
+        },
+        {
+         "const": "revert_miter",
+         "title": "엘보우 제거 → 직각(마이터) 복원"
+        },
+        {
+         "const": "convert_3d_all_elbows",
+         "title": "3D 전 코너 원호 엘보우 변환 (평면 전환 코너 포함)"
+        },
+        {
+         "const": "keep",
+         "title": "엘보우 유지 (관경·재질·경로·플랜지만 수정)"
+        }
+       ],
+       "default": "apply_all"
+      },
+      "pipe_elbow_radius": {
+       "type": "string",
+       "title": "엘보우 곡률 반경",
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "롱 엘보우 1.5D (LR)"
+        },
+        {
+         "const": "sr",
+         "title": "숏 엘보우 1.0D (SR)"
+        },
+        {
+         "const": "custom",
+         "title": "사용자 지정 반경 (mm)"
+        },
+        {
+         "const": "miter",
+         "title": "직각 (마이터 복원)"
+        }
+       ],
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "in": [
+         "apply_all",
+         "nearest_corner",
+         "convert_3d_all_elbows"
+        ]
+       }
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "사용자 엘보우 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "in": [
+           "apply_all",
+           "nearest_corner",
+           "convert_3d_all_elbows"
+          ]
+         },
+         {
+          "field": "pipe_elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_1_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #1 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_1_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #1 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_1_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_2_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #2 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_2_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #2 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_2_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_3_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #3 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_3_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #3 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_3_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_4_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #4 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_4_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #4 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_4_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_5_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #5 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_5_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #5 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_5_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_6_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "코너 #6 엘보우",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_6_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "코너 #6 반경 (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_6_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "spec_action": {
+       "x-solidcraft-section": "2. 관경(DN)·스케줄·재질 변경",
+       "type": "string",
+       "title": "관경·스케줄 변경 여부",
+       "oneOf": [
+        {
+         "const": "keep",
+         "title": "기존 관경·스케줄 유지"
+        },
+        {
+         "const": "update",
+         "title": "새 관경(DN)·스케줄로 인플레이스 변경"
+        }
+       ],
+       "default": "keep"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "규격 (Standard)",
+       "x-solidcraft-visible-when": {
+        "field": "spec_action",
+        "eq": "update"
+       }
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "새 호칭경 (DN)",
+       "x-solidcraft-visible-when": {
+        "field": "spec_action",
+        "eq": "update"
+       }
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS 스케줄 (SCH)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "spec_action",
+          "eq": "update"
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME 스케줄 (SCH)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "spec_action",
+          "eq": "update"
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "재질 / PBR 외관 (선택)"
+      },
+      "path_edit_mode": {
+       "x-solidcraft-section": "3. 경로 확장·교체 및 끝단 플랜지 사후 추가",
+       "type": "string",
+       "title": "경로 세그먼트 수정",
+       "oneOf": [
+        {
+         "const": "keep",
+         "title": "기존 경로 유지"
+        },
+        {
+         "const": "absorb_connected",
+         "title": "스케치에 추가된 연결 선분 자동 합류"
+        },
+        {
+         "const": "replace_path",
+         "title": "새 스케치/3D 모서리 경로로 교체"
+        }
+       ],
+       "default": "keep"
+      },
+      "new_path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "교체할 새 경로 (스케치 선분·3D 모서리)",
+       "x-solidcraft-visible-when": {
+        "field": "path_edit_mode",
+        "eq": "replace_path"
+       }
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "수정된 배관 끝단에 강체 연동 플랜지 추가",
+       "default": false
+      },
+      "end_flange_sides": {
+       "type": "string",
+       "title": "끝단 플랜지 부착 위치",
+       "oneOf": [
+        {
+         "const": "both",
+         "title": "양 끝단 모두"
+        },
+        {
+         "const": "start",
+         "title": "시작 끝단만"
+        },
+        {
+         "const": "end",
+         "title": "종료 끝단만"
+        }
+       ],
+       "default": "both",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS 플랜지 압력등급",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME 플랜지 압력등급",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS 플랜지 형식",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME 플랜지 형식",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "플랜지 페이싱 (RF/FF)",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "플랜지 오프셋/간격 (mm)",
+       "unit": "mm",
+       "minimum": 0,
+       "maximum": 50,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "플랜지 생성 방식",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      }
+     }
     }
    },
    {
@@ -3180,7 +3662,16 @@
    "timeline.delete",
    "sketch.constraint.collinear",
    "joint.as_built",
-   "joint.rigid_group"
+   "joint.rigid_group",
+   "timeline.inspect",
+   "timeline.edit",
+   "timeline.roll_to",
+   "parameters.list",
+   "parameters.change",
+   "sketch.delete",
+   "sketch.create3d",
+   "sketch.line3d",
+   "sketch.arc3d"
   ],
   "limits": {
    "fuel": 50000000000,

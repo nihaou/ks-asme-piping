@@ -1,12 +1,12 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.6.0",
+ "version": "0.7.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "KS/ASME piping & steel plugin: 3-axis associative 3D edge routing, viewport-draggable cylindrical-joint valves & flanges, pipe extensions/taps, structural steel paths, PBR materials, and live BOM.",
+ "description": "KS/ASME piping & steel plugin: 3-axis associative 3D routing, in-place route/elbow/3D-bend/DN editor, viewport-draggable cylindrical-joint valves & flanges, extensions/taps, structural steel, and live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
@@ -499,6 +499,43 @@
     }
    ],
    "default": "auto"
+  },
+  "pick_pipe_edit": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face",
+     "edge",
+     "body"
+    ]
+   }
+  },
+  "edit_corner_elbow_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "keep",
+     "title": "Keep Current"
+    },
+    {
+     "const": "lr",
+     "title": "1.5D LR"
+    },
+    {
+     "const": "sr",
+     "title": "1.0D SR"
+    },
+    {
+     "const": "custom",
+     "title": "Custom R"
+    },
+    {
+     "const": "miter",
+     "title": "Sharp Miter"
+    }
+   ],
+   "default": "keep"
   }
  },
  "runtime": {
@@ -509,6 +546,7 @@
     "icon": "icons/piping.svg",
     "entries": [
      "route-pipe",
+     "edit-pipe",
      "attach-flange",
      "insert-valve",
      "extend-pipe",
@@ -1344,6 +1382,450 @@
      "x-solidcraft-icon": "icons/route_pipe.svg",
      "x-solidcraft-sections": "collapsible",
      "x-solidcraft-submit-label": "Create Pipe Route"
+    }
+   },
+   {
+    "name": "edit-pipe",
+    "effect": "edit",
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS/ASME Edit Pipe Route"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "Edit Pipe Route",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "KS/ASME Edit Existing Pipe Route & Elbows",
+     "x-solidcraft-submit-label": "Apply Pipe Edits",
+     "x-solidcraft-field-order": "declared",
+     "x-solidcraft-icon": "icons/edit_pipe.svg",
+     "x-solidcraft-sections": "collapsible",
+     "properties": {
+      "path_selection": {
+       "x-solidcraft-section": "1. Target Pipe & Corner Elbows",
+       "$ref": "#/$defs/pick_pipe_edit",
+       "title": "Target Existing Pipe (Face / Edge / Body)",
+       "minItems": 1,
+       "maxItems": 1
+      },
+      "elbow_action": {
+       "type": "string",
+       "title": "Elbow Edit Action",
+       "oneOf": [
+        {
+         "const": "apply_all",
+         "title": "Add / Update All Planar Elbows (Keep 3-Axis Link)"
+        },
+        {
+         "const": "nearest_corner",
+         "title": "Edit Single Nearest Clicked Corner"
+        },
+        {
+         "const": "per_corner",
+         "title": "Per-Corner Selection (Corners 1–6)"
+        },
+        {
+         "const": "revert_miter",
+         "title": "Remove Elbows → Restore Sharp Miter"
+        },
+        {
+         "const": "convert_3d_all_elbows",
+         "title": "Convert All 3D Corners to Arc Elbows (Incl. 3D Bends)"
+        },
+        {
+         "const": "keep",
+         "title": "Keep Elbows (Spec / Path / Flanges Only)"
+        }
+       ],
+       "default": "apply_all"
+      },
+      "pipe_elbow_radius": {
+       "type": "string",
+       "title": "Elbow Bend Radius",
+       "oneOf": [
+        {
+         "const": "lr",
+         "title": "Long Radius 1.5D (LR)"
+        },
+        {
+         "const": "sr",
+         "title": "Short Radius 1.0D (SR)"
+        },
+        {
+         "const": "custom",
+         "title": "Custom Radius (mm)"
+        },
+        {
+         "const": "miter",
+         "title": "Sharp Miter (No Elbow)"
+        }
+       ],
+       "default": "lr",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "in": [
+         "apply_all",
+         "nearest_corner",
+         "convert_3d_all_elbows"
+        ]
+       }
+      },
+      "custom_elbow_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Custom Elbow Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "in": [
+           "apply_all",
+           "nearest_corner",
+           "convert_3d_all_elbows"
+          ]
+         },
+         {
+          "field": "pipe_elbow_radius",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_1_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #1 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_1_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #1 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_1_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_2_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #2 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_2_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #2 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_2_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_3_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #3 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_3_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #3 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_3_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_4_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #4 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_4_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #4 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_4_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_5_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #5 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_5_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #5 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_5_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "corner_6_elbow": {
+       "$ref": "#/$defs/edit_corner_elbow_opt",
+       "title": "Corner #6 Elbow",
+       "x-solidcraft-visible-when": {
+        "field": "elbow_action",
+        "eq": "per_corner"
+       }
+      },
+      "corner_6_radius": {
+       "$ref": "#/$defs/corner_radius_opt",
+       "title": "Corner #6 Radius (mm)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "elbow_action",
+          "eq": "per_corner"
+         },
+         {
+          "field": "corner_6_elbow",
+          "eq": "custom"
+         }
+        ]
+       }
+      },
+      "spec_action": {
+       "x-solidcraft-section": "2. Pipe Size (DN), Schedule & Material",
+       "type": "string",
+       "title": "Pipe Spec Update",
+       "oneOf": [
+        {
+         "const": "keep",
+         "title": "Keep Existing DN & Schedule"
+        },
+        {
+         "const": "update",
+         "title": "Update DN & Schedule In-Place"
+        }
+       ],
+       "default": "keep"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "x-solidcraft-visible-when": {
+        "field": "spec_action",
+        "eq": "update"
+       }
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "New Nominal Size (DN)",
+       "x-solidcraft-visible-when": {
+        "field": "spec_action",
+        "eq": "update"
+       }
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Schedule (SCH)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "spec_action",
+          "eq": "update"
+         },
+         {
+          "field": "standard",
+          "eq": "ks"
+         }
+        ]
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule (SCH)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "spec_action",
+          "eq": "update"
+         },
+         {
+          "field": "standard",
+          "eq": "asme"
+         }
+        ]
+       }
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "Material / PBR Appearance"
+      },
+      "path_edit_mode": {
+       "x-solidcraft-section": "3. Path Extension / Replacement & End Flanges",
+       "type": "string",
+       "title": "Path Segment Edit",
+       "oneOf": [
+        {
+         "const": "keep",
+         "title": "Keep Existing Path"
+        },
+        {
+         "const": "absorb_connected",
+         "title": "Auto-Absorb Newly Connected Sketch Curves"
+        },
+        {
+         "const": "replace_path",
+         "title": "Replace with New Sketch / 3D Edge Path"
+        }
+       ],
+       "default": "keep"
+      },
+      "new_path_selection": {
+       "$ref": "#/$defs/pick_path",
+       "title": "New Replacement Path (Sketch / 3D Edges)",
+       "x-solidcraft-visible-when": {
+        "field": "path_edit_mode",
+        "eq": "replace_path"
+       }
+      },
+      "add_end_flange": {
+       "type": "boolean",
+       "title": "Post-Add Rigid-Jointed End Flanges",
+       "default": false
+      },
+      "end_flange_sides": {
+       "type": "string",
+       "title": "End Flange Sides",
+       "oneOf": [
+        {
+         "const": "both",
+         "title": "Both Ends"
+        },
+        {
+         "const": "start",
+         "title": "Start End Only"
+        },
+        {
+         "const": "end",
+         "title": "Finish End Only"
+        }
+       ],
+       "default": "both",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "rating_ks": {
+       "$ref": "#/$defs/rating_ks_opt",
+       "title": "KS Flange Rating",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "rating_asme": {
+       "$ref": "#/$defs/rating_asme_opt",
+       "title": "ASME Flange Rating",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "flange_type_ks": {
+       "$ref": "#/$defs/flange_ks_opt",
+       "title": "KS Flange Type",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "flange_type_asme": {
+       "$ref": "#/$defs/flange_asme_opt",
+       "title": "ASME Flange Type",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "facing": {
+       "$ref": "#/$defs/facing_opt",
+       "title": "Flange Facing (RF/FF)",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "gasket_gap": {
+       "type": "number",
+       "title": "Flange Axial Gap (mm)",
+       "unit": "mm",
+       "minimum": 0,
+       "maximum": 50,
+       "default": 0,
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Flange Source",
+       "x-solidcraft-visible-when": {
+        "field": "add_end_flange",
+        "eq": true
+       }
+      }
+     }
     }
    },
    {
@@ -3180,7 +3662,16 @@
    "timeline.delete",
    "sketch.constraint.collinear",
    "joint.as_built",
-   "joint.rigid_group"
+   "joint.rigid_group",
+   "timeline.inspect",
+   "timeline.edit",
+   "timeline.roll_to",
+   "parameters.list",
+   "parameters.change",
+   "sketch.delete",
+   "sketch.create3d",
+   "sketch.line3d",
+   "sketch.arc3d"
   ],
   "limits": {
    "fuel": 50000000000,
