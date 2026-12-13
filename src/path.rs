@@ -1890,6 +1890,15 @@ fn extract_fillet_arc_id_local(res: &Value) -> Option<String> {
     }
     if let Some(arr) = res
         .get("created")
+        .and_then(|c| c.get("wires"))
+        .and_then(|v| v.as_array())
+    {
+        if let Some(id) = arr.first().and_then(|v| v.as_str()) {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(arr) = res
+        .get("created")
         .and_then(|c| c.get("curves"))
         .and_then(|v| v.as_array())
     {
@@ -1907,12 +1916,334 @@ fn extract_fillet_arc_id_local(res: &Value) -> Option<String> {
     None
 }
 
-/// 3D 가이드 바디의 선택 모서리 체인(`edges`)을 각 평면 면에 직접 부착된 `exact_face` 스케치들로
-/// 변환합니다. 가이드 바디의 X·Y·Z 치수가 변경되어도 `exact_face` 자동 투영 링크(`j1`)가
-/// 모든 모서리·엘보우 경로를 실시간으로 재계산합니다(기준 평면 0개).
-///
-/// 곡면 모서리 등 평면 면에 매칭할 수 없는 모서리가 포함되면 생성된 임시 스케치를 즉시 정리하고
-/// `None`을 반환해 호출부가 기존 `solid.pipe(path_body + path_edges)`로 안전 폴백하도록 합니다.
+/// `sketch.inspect` 결과(`wires` + `points`)에서 3D 좌표 `pt`에 해당하는 링크된 3D 꼭짓점 참조(`w1.start`/`w1.end`/`p2`)를 찾습니다.
+pub(crate) fn find_linked_3d_vertex_ref(sk_info: &Value, pt: [f64; 3]) -> Option<String> {
+    let mut best: Option<(f64, String)> = None;
+    if let Some(wires) = sk_info.get("wires").and_then(|v| v.as_array()) {
+        for w in wires {
+            if w.get("link").and_then(|v| v.as_str()).is_none() {
+                continue;
+            }
+            let Some(wid) = w.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(s) = w.get("start").and_then(parse_vec3) {
+                let d = dist3(s, pt);
+                if d <= 1.5 && best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                    best = Some((d, format!("{wid}.start")));
+                }
+            }
+            if let Some(e) = w.get("end").and_then(parse_vec3) {
+                let d = dist3(e, pt);
+                if d <= 1.5 && best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                    best = Some((d, format!("{wid}.end")));
+                }
+            }
+        }
+    }
+    if let Some(points) = sk_info.get("points").and_then(|v| v.as_array()) {
+        for p in points {
+            if p.get("link").and_then(|v| v.as_str()).is_none() {
+                continue;
+            }
+            let Some(pid) = p.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(w) = p.get("world").and_then(parse_vec3) {
+                let d = dist3(w, pt);
+                if d <= 1.5 && best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                    best = Some((d, pid.to_string()));
+                }
+            }
+        }
+    }
+    best.map(|(_, r)| r)
+}
+
+/// 단일 3D 스케치(`sketch.create3d` + `sketch.include_3d` + `sketch.line3d` + `coincident` + 3D `sketch.fillet`)로
+/// 비평면 3D 모서리 체인 전체를 **끊김·노치 0개, 전 코너 3D 엘보우 지원, 3축(X·Y·Z) 완전 연동** 단일 경로로 구성합니다.
+fn build_associative_3d_edge_sketch(
+    guide_body: &str,
+    edges: &[ResolvedBodyEdge],
+    prefix: &str,
+    corner_radii: &[Option<f64>],
+    close_loop: bool,
+) -> Option<AssociativeEdgePlan> {
+    if edges.is_empty() {
+        return None;
+    }
+
+    // 1) 모든 모서리가 끝점끼리 연결된 직선 체인인지 검사하고 3D 꼭짓점 폴리라인(pts) 구성
+    let mut is_straight_connected = true;
+    let mut pts: Vec<[f64; 3]> = Vec::with_capacity(edges.len() + 1);
+    for (idx, e) in edges.iter().enumerate() {
+        let Some((es, ee)) = oriented_edge_endpoints(e) else {
+            is_straight_connected = false;
+            break;
+        };
+        let mid_chord = scale3(add3(es, ee), 0.5);
+        if dist3(e.point, mid_chord) > 1.0 {
+            is_straight_connected = false;
+            break;
+        }
+        if idx == 0 {
+            pts.push(es);
+            pts.push(ee);
+        } else {
+            if dist3(*pts.last().unwrap(), es) > 1.5 {
+                is_straight_connected = false;
+                break;
+            }
+            pts.push(ee);
+        }
+    }
+    let is_closed = is_straight_connected
+        && close_loop
+        && edges.len() >= 3
+        && dist3(*pts.first().unwrap(), *pts.last().unwrap()) <= 1.5;
+    if is_closed {
+        let p0 = pts[0];
+        if let Some(last) = pts.last_mut() {
+            *last = p0;
+        }
+    }
+
+    let refs: Vec<Value> = edges
+        .iter()
+        .map(|e| {
+            json!({
+                "edge": [e.point[0], e.point[1], e.point[2]],
+                "body": guide_body
+            })
+        })
+        .collect();
+
+    let sk_name = unique_root_prefix(&format!("{prefix} Assoc3D"), &[]);
+    if run_cmd("sketch.create3d", json!({ "name": sk_name })).is_err() {
+        return None;
+    }
+    let cleanup = |name: &str| {
+        let _ = run_cmd("sketch.finish", json!({}));
+        let _ = run_cmd("timeline.delete", json!({ "feature": name }));
+    };
+
+    if is_straight_connected && pts.len() == edges.len() + 1 {
+        // 2-A) 직선 체인: 참조 모서리를 construction 링크로 포함 → 3D line3d 트레이스 + coincident 구속 + 3D sketch.fillet!
+        if run_cmd(
+            "sketch.include_3d",
+            json!({ "refs": refs, "construction": true }),
+        )
+        .is_err()
+        {
+            cleanup(&sk_name);
+            return None;
+        }
+        let _ = run_cmd("sketch.finish", json!({}));
+        let Ok(sk_info) = run_cmd("sketch.inspect", json!({ "sketch": sk_name })) else {
+            let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+            return None;
+        };
+
+        let mut linked_refs: Vec<String> = Vec::with_capacity(pts.len());
+        for &pt in &pts {
+            let Some(lref) = find_linked_3d_vertex_ref(&sk_info, pt) else {
+                let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+                return None;
+            };
+            linked_refs.push(lref);
+        }
+
+        if run_cmd("sketch.edit", json!({ "sketch": sk_name })).is_err() {
+            let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+            return None;
+        }
+        let Ok(line_res) = run_cmd("sketch.line3d", json!({ "points": pts })) else {
+            cleanup(&sk_name);
+            return None;
+        };
+        let drawn_wires: Vec<String> = line_res
+            .get("created")
+            .and_then(|c| c.get("wires"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if drawn_wires.len() != edges.len() {
+            cleanup(&sk_name);
+            return None;
+        }
+
+        // 모든 꼭짓점을 원본 가이드 바디 링크 3D 꼭짓점에 Coincident 구속 → 3축 리사이즈 100% 연동!
+        let _ = run_cmd(
+            "sketch.constraint.coincident",
+            json!({ "a": format!("{}.start", drawn_wires[0]), "b": linked_refs[0] }),
+        );
+        let end_count = if is_closed {
+            drawn_wires.len().saturating_sub(1)
+        } else {
+            drawn_wires.len()
+        };
+        for k in 0..end_count {
+            let _ = run_cmd(
+                "sketch.constraint.coincident",
+                json!({ "a": format!("{}.end", drawn_wires[k]), "b": linked_refs[k + 1] }),
+            );
+        }
+
+        // 모든 코너(비평면 3D 전환 코너 포함!)에 네이티브 3D sketch.fillet 적용!
+        let n_seg = drawn_wires.len();
+        let n_cor = if is_closed {
+            n_seg
+        } else {
+            n_seg.saturating_sub(1)
+        };
+        let seg_lens: Vec<f64> = (0..n_seg).map(|k| dist3(pts[k], pts[k + 1])).collect();
+        let mut fillet_arcs: Vec<Option<String>> = vec![None; n_cor];
+        let mut total_elbows = 0usize;
+
+        for (ci, slot) in fillet_arcs.iter_mut().enumerate() {
+            if let Some(req_r) = corner_radii.get(ci).copied().flatten() {
+                let max_r = (seg_lens[ci].min(seg_lens[(ci + 1) % n_seg]) * 0.45).max(1.0);
+                let eff_r = req_r.min(max_r);
+                if eff_r < req_r - 0.5 {
+                    log::log(
+                        Level::Warn,
+                        &tr_path!(
+                            format!("3D 코너 #{} 인접 모서리 길이 제약으로 엘보우 반경을 {:.1}mm → {:.1}mm로 안전 보정했습니다.", ci + 1, req_r, eff_r),
+                            format!("Clamped 3D corner #{} elbow radius {:.1}mm → {:.1}mm to fit adjacent edge lengths.", ci + 1, req_r, eff_r)
+                        ),
+                    );
+                }
+                let a = &drawn_wires[ci];
+                let b = &drawn_wires[(ci + 1) % n_seg];
+                if let Ok(fres) = run_cmd(
+                    "sketch.fillet",
+                    json!({ "a": a, "b": b, "radius": eff_r }),
+                ) {
+                    if let Some(aid) = extract_fillet_arc_id_local(&fres) {
+                        *slot = Some(aid);
+                        total_elbows += 1;
+                    }
+                }
+            }
+        }
+        let _ = run_cmd("sketch.finish", json!({}));
+
+        let mut final_curves: Vec<String> = Vec::with_capacity(n_seg + total_elbows);
+        for (k, wid) in drawn_wires.iter().enumerate() {
+            final_curves.push(wid.clone());
+            if k < n_cor {
+                if let Some(ref aid) = fillet_arcs[k] {
+                    final_curves.push(aid.clone());
+                }
+            }
+        }
+
+        return Some(AssociativeEdgePlan {
+            runs: vec![AssociativeFaceRun {
+                sketch_name: sk_name.clone(),
+                curves: final_curves,
+            }],
+            all_sketches: vec![sk_name],
+            total_elbows,
+        });
+    }
+
+    // 2-B) 곡선 모서리가 포함된 경우: include_3d로 포함된 링크 3D wires + 2D curves를 그대로 연결해 단일 3D 경로로 스윕!
+    if run_cmd(
+        "sketch.include_3d",
+        json!({ "refs": refs, "construction": false }),
+    )
+    .is_err()
+    {
+        cleanup(&sk_name);
+        return None;
+    }
+    let _ = run_cmd("sketch.finish", json!({}));
+    let Ok(sk_info) = run_cmd("sketch.inspect", json!({ "sketch": sk_name })) else {
+        let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+        return None;
+    };
+
+    let mut matched_ids: Vec<String> = Vec::with_capacity(edges.len());
+    let mut used: HashSet<String> = HashSet::new();
+    for e in edges {
+        let Some((es, ee)) = oriented_edge_endpoints(e) else {
+            let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+            return None;
+        };
+        let mut best: Option<(f64, String)> = None;
+        if let Some(wires) = sk_info.get("wires").and_then(|v| v.as_array()) {
+            for w in wires {
+                let Some(wid) = w.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if used.contains(wid) {
+                    continue;
+                }
+                if let (Some(ws), Some(we)) = (
+                    w.get("start").and_then(parse_vec3),
+                    w.get("end").and_then(parse_vec3),
+                ) {
+                    let err = (dist3(ws, es) + dist3(we, ee)).min(dist3(ws, ee) + dist3(we, es));
+                    if err <= 2.0 && best.as_ref().map(|(be, _)| err < *be).unwrap_or(true) {
+                        best = Some((err, wid.to_string()));
+                    }
+                }
+            }
+        }
+        if let Some(curves) = sk_info.get("curves").and_then(|v| v.as_array()) {
+            let pl = sk_info.get("plane");
+            let origin = pl.and_then(|p| p.get("origin")).and_then(parse_vec3).unwrap_or([0.0, 0.0, 0.0]);
+            let x_dir = pl.and_then(|p| p.get("x_dir").or_else(|| p.get("u_axis"))).and_then(parse_vec3).unwrap_or([1.0, 0.0, 0.0]);
+            let y_dir = pl.and_then(|p| p.get("y_dir").or_else(|| p.get("v_axis"))).and_then(parse_vec3).unwrap_or([0.0, 1.0, 0.0]);
+            let to3d = |uv: [f64; 2]| add3(origin, add3(scale3(x_dir, uv[0]), scale3(y_dir, uv[1])));
+            for c in curves {
+                let Some(cid) = c.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if used.contains(cid) {
+                    continue;
+                }
+                if let (Some(s_uv), Some(e_uv)) = (
+                    c.get("start_at").and_then(parse_vec2),
+                    c.get("end_at").and_then(parse_vec2),
+                ) {
+                    let cs = to3d(s_uv);
+                    let ce = to3d(e_uv);
+                    let err = (dist3(cs, es) + dist3(ce, ee)).min(dist3(cs, ee) + dist3(ce, es));
+                    if err <= 2.0 && best.as_ref().map(|(be, _)| err < *be).unwrap_or(true) {
+                        best = Some((err, cid.to_string()));
+                    }
+                }
+            }
+        }
+        let Some((_, id)) = best else {
+            let _ = run_cmd("timeline.delete", json!({ "feature": sk_name }));
+            return None;
+        };
+        used.insert(id.clone());
+        matched_ids.push(id);
+    }
+
+    Some(AssociativeEdgePlan {
+        runs: vec![AssociativeFaceRun {
+            sketch_name: sk_name.clone(),
+            curves: matched_ids,
+        }],
+        all_sketches: vec![sk_name],
+        total_elbows: 0,
+    })
+}
+
+/// 3D 가이드 바디의 선택 모서리 체인(`edges`)을 **1차: 단일 3D 연동 스케치(`sketch.create3d` + `sketch.include_3d` +
+/// `coincident` + 네이티브 3D `sketch.fillet`)**로 구성해 평면 전환 코너 끊김 없이 모든 3D 코너에 엘보우와
+/// 3축(X·Y·Z) 가이드 바디 리사이즈 연동을 동시에 제공합니다.
+/// 실패 시에만 2차 평면별 `exact_face` 폴백을 시도합니다.
 pub fn build_associative_edge_sketches(
     guide_body: &str,
     edges: &[ResolvedBodyEdge],
@@ -1922,6 +2253,11 @@ pub fn build_associative_edge_sketches(
 ) -> Option<AssociativeEdgePlan> {
     if edges.is_empty() {
         return None;
+    }
+    if let Some(plan_3d) =
+        build_associative_3d_edge_sketch(guide_body, edges, prefix, corner_radii, close_loop)
+    {
+        return Some(plan_3d);
     }
     let all_faces = query_model_faces(guide_body);
     let planar_faces: Vec<&ModelFaceInfo> = all_faces

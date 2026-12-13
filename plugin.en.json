@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.7.0",
+ "version": "0.7.1",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -1421,7 +1421,7 @@
        "oneOf": [
         {
          "const": "apply_all",
-         "title": "Add / Update All Planar Elbows (Keep 3-Axis Link)"
+         "title": "Add / Update All Corners (Auto-Heals 3D Bends & Keeps 3-Axis Link)"
         },
         {
          "const": "nearest_corner",
@@ -3671,7 +3671,9 @@
    "sketch.delete",
    "sketch.create3d",
    "sketch.line3d",
-   "sketch.arc3d"
+   "sketch.arc3d",
+   "sketch.include_3d",
+   "sketch.constraint.coincident"
   ],
   "limits": {
    "fuel": 50000000000,

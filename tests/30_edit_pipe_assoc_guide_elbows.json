@@ -16,9 +16,9 @@
         "status": "ok",
         "entry": "edit-pipe",
         "elbow_action": "apply_all",
-        "elbow_corners": 2,
+        "elbow_corners": 3,
         "associative": true,
-        "converted_to_3d": false,
+        "converted_to_3d": true,
         "dn": 50
       }
     },

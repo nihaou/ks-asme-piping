@@ -1,0 +1,37 @@
+{
+  "entry": "route-pipe",
+  "description": "Route continuous 6-edge 3D wrap around GuideBox with 5 associative 3D elbows (including both non-planar face-transition corners) and zero disconnected seams",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 2, "point": [400.0, 150.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 3, "point": [200.0, 300.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 0, "point": [0.0, 150.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 8, "point": [0.0, 0.0, 125.0]},
+      {"type": "edge", "body": "GuideBox", "index": 9, "point": [200.0, 0.0, 0.0]},
+      {"type": "edge", "body": "GuideBox", "index": 11, "point": [400.0, 150.0, 0.0]}
+    ],
+    "standard": "ks",
+    "dn": "25",
+    "auto_elbow": true,
+    "pipe_elbow_radius": "lr",
+    "add_end_flange": false,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "edge_path",
+        "associative": true,
+        "elbow_corners": 5,
+        "od_mm": 34.0,
+        "hollowed": true
+      }
+    },
+    "model": {
+      "body_count": 2
+    },
+    "tolerance": 0.001
+  }
+}

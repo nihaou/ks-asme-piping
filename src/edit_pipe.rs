@@ -22,8 +22,8 @@ use crate::library::{
     PipingLibraryContext,
 };
 use crate::path::{
-    add3, dist3, dot3, hide_browser_items, norm3, resolve_path_selection, scale3, sub3,
-    unique_root_prefix, PathAnchor, ResolvedPath,
+    add3, dist3, dot3, find_linked_3d_vertex_ref, hide_browser_items, norm3,
+    resolve_path_selection, scale3, sub3, unique_root_prefix, PathAnchor, ResolvedPath,
 };
 use crate::specs::{
     detect_dn_from_diameter, find_fitting, find_pipe, find_pipe_default, Standard,
@@ -890,9 +890,30 @@ pub fn discover_pipe_by_body(body_name: &str) -> Result<DiscoveredPipe, PluginEr
                     .map(|a| a.is_empty())
                     .unwrap_or(true);
 
-                if wires_non_empty && curves_empty {
+                let path_uses_wires = run.path_curves.iter().any(|id| id.starts_with('w'));
+                if wires_non_empty && (curves_empty || path_uses_wires) {
                     run.is_3d_sketch = true;
                     any_3d_sk = true;
+                    let has_3d_links = insp
+                        .get("wires")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .any(|w| w.get("link").and_then(|l| l.as_str()).is_some())
+                        })
+                        .unwrap_or(false)
+                        || insp
+                            .get("points")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .any(|pt| pt.get("link").and_then(|l| l.as_str()).is_some())
+                            })
+                            .unwrap_or(false);
+                    if has_3d_links {
+                        run.is_exact_face_assoc = true;
+                        any_assoc = true;
+                    }
                     let (p3d, c3d) =
                         analyze_3d_wires(&insp, &run.path_curves, run_idx, corners.len());
                     run_poly_3d = p3d;
@@ -1016,7 +1037,23 @@ pub fn discover_pipe_by_body(body_name: &str) -> Result<DiscoveredPipe, PluginEr
         }
     }
 
-    // 코너 인덱스를 3D 폴리라인 진행 순서대로 정리
+    // 코너 목록을 3D 폴리라인 꼭짓점 진행 순서(P1, P2, ..., P_{n-1})에 정확히 맞춰 정렬!
+    if polyline_3d.len() >= 3 && corners.len() >= 2 {
+        let interior = &polyline_3d[1..(polyline_3d.len() - 1)];
+        let poly_order = |v: [f64; 3]| -> usize {
+            interior
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    dist3(**a, v)
+                        .partial_cmp(&dist3(**b, v))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(usize::MAX)
+        };
+        corners.sort_by_key(|c| poly_order(c.vertex_3d));
+    }
     for (i, c) in corners.iter_mut().enumerate() {
         c.global_idx = i;
     }
@@ -1324,6 +1361,15 @@ fn extract_fillet_arc_id_edit(res: &Value) -> Option<String> {
     {
         return Some(id.to_string());
     }
+    if let Some(arr) = res
+        .get("created")
+        .and_then(|c| c.get("wires"))
+        .and_then(|v| v.as_array())
+    {
+        if let Some(id) = arr.first().and_then(|v| v.as_str()) {
+            return Some(id.to_string());
+        }
+    }
     res.get("created")
         .and_then(|c| c.get("curves"))
         .and_then(|v| v.as_array())
@@ -1334,6 +1380,178 @@ fn extract_fillet_arc_id_edit(res: &Value) -> Option<String> {
                 .or_else(|| arr.first().and_then(|x| x.as_str()))
                 .map(|s| s.to_string())
         })
+}
+
+/// 문서 내 다른 솔리드 바디들 중에서 `pts` 폴리라인의 모든 세그먼트와 일치하는 가이드 바디·모서리 중점 목록을 탐색합니다.
+/// (구버전 v0.6.0/v0.7.0 다중 평면 배관을 단일 3D 스케치로 자동 통합할 때도 3축 연동을 보존하기 위함!)
+fn find_matching_guide_body_edges(
+    pipe_body: &str,
+    pts: &[[f64; 3]],
+) -> Option<(String, Vec<[f64; 3]>)> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let doc = run_cmd("document.inspect", json!({})).ok()?;
+    let bodies = doc.get("bodies")?.as_array()?;
+
+    // `[Edge GuideBox]` 태그가 있으면 최우선 후보로 검사
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(start) = pipe_body.find("[Edge ") {
+        let rest = &pipe_body[start + 6..];
+        if let Some(end) = rest.find(']') {
+            let hinted = rest[..end].trim();
+            if !hinted.is_empty() {
+                candidates.push(hinted.to_string());
+            }
+        }
+    }
+    for b in bodies {
+        if let Some(name) = b.get("name").and_then(|v| v.as_str()) {
+            if name != pipe_body
+                && !name.starts_with("Pipe ")
+                && !name.starts_with("Flange")
+                && !name.starts_with("Valve")
+                && !name.starts_with("Gasket")
+                && !candidates.iter().any(|c| c == name)
+            {
+                candidates.push(name.to_string());
+            }
+        }
+    }
+
+    for cname in candidates {
+        let Ok(me_res) = run_cmd("model.edges", json!({ "body": cname })) else {
+            continue;
+        };
+        let Some(edges) = me_res.get("edges").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut matched_mids: Vec<[f64; 3]> = Vec::with_capacity(pts.len() - 1);
+        let mut all_ok = true;
+        for si in 0..(pts.len() - 1) {
+            let pa = pts[si];
+            let pb = pts[si + 1];
+            let mut found_mid: Option<[f64; 3]> = None;
+            for e in edges {
+                let (Some(es), Some(em), Some(ee)) = (
+                    e.get("start").and_then(parse_vec3_opt),
+                    e.get("mid").and_then(parse_vec3_opt),
+                    e.get("end").and_then(parse_vec3_opt),
+                ) else {
+                    continue;
+                };
+                let err = (dist3(es, pa) + dist3(ee, pb)).min(dist3(es, pb) + dist3(ee, pa));
+                if err <= 2.0 {
+                    found_mid = Some(em);
+                    break;
+                }
+            }
+            if let Some(mid) = found_mid {
+                matched_mids.push(mid);
+            } else {
+                all_ok = false;
+                break;
+            }
+        }
+        if all_ok && matched_mids.len() == pts.len() - 1 {
+            return Some((cname, matched_mids));
+        }
+    }
+    None
+}
+
+/// 열려 있는 3D 스케치(`sketch.edit` 상태) 안에서 `pts`에 `sketch.line3d` + 선택적 `coincident` 구속 +
+/// 네이티브 3D `sketch.fillet`을 적용해 모든 코너(평면 전환 코너 포함)가 연결된 3D 경로와 엘보우 수를 반환합니다.
+fn draw_3d_filleted_lines_in_open_sketch(
+    pts: &[[f64; 3]],
+    desired_radii: &[Option<f64>],
+    linked_refs: Option<&[String]>,
+) -> Result<(Vec<String>, usize), PluginError> {
+    if pts.len() < 2 {
+        return Err(invalid_input(
+            "path_selection",
+            tr_ep!("3D 경로 꼭짓점이 2개 미만입니다.", "3D route requires at least 2 vertices."),
+        ));
+    }
+    let line_res = run_cmd("sketch.line3d", json!({ "points": pts }))?;
+    let drawn_wires: Vec<String> = line_res
+        .get("created")
+        .and_then(|c| c.get("wires"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let n_seg = pts.len() - 1;
+    if drawn_wires.len() != n_seg {
+        return draw_3d_elbow_wires(pts, desired_radii);
+    }
+
+    let is_closed = n_seg >= 3 && dist3(*pts.first().unwrap(), *pts.last().unwrap()) <= 1.5;
+
+    if let Some(lrefs) = linked_refs {
+        if lrefs.len() == pts.len() {
+            let _ = run_cmd(
+                "sketch.constraint.coincident",
+                json!({ "a": format!("{}.start", drawn_wires[0]), "b": lrefs[0] }),
+            );
+            let end_count = if is_closed { n_seg - 1 } else { n_seg };
+            for k in 0..end_count {
+                let _ = run_cmd(
+                    "sketch.constraint.coincident",
+                    json!({ "a": format!("{}.end", drawn_wires[k]), "b": lrefs[k + 1] }),
+                );
+            }
+        }
+    }
+
+    let seg_lens: Vec<f64> = (0..n_seg).map(|k| dist3(pts[k], pts[k + 1])).collect();
+    let n_cor = if is_closed { n_seg } else { n_seg.saturating_sub(1) };
+    let mut fillet_arcs: Vec<Option<String>> = vec![None; n_cor];
+    let mut elbows_drawn = 0usize;
+
+    for (ci, slot) in fillet_arcs.iter_mut().enumerate() {
+        if let Some(req_r) = desired_radii.get(ci).copied().flatten() {
+            let max_r = (seg_lens[ci].min(seg_lens[(ci + 1) % n_seg]) * 0.45).max(1.0);
+            let eff_r = req_r.min(max_r);
+            if eff_r < req_r - 0.5 {
+                log::log(
+                    Level::Warn,
+                    &tr_ep!(
+                        format!("3D 코너 #{} 인접 직선 길이 제약으로 엘보우 반경을 {:.1}mm → {:.1}mm로 안전 보정했습니다.", ci + 1, req_r, eff_r),
+                        format!("Clamped 3D corner #{} elbow radius {:.1}mm → {:.1}mm to fit adjacent leg lengths.", ci + 1, req_r, eff_r)
+                    ),
+                );
+            }
+            if let Ok(fres) = run_cmd(
+                "sketch.fillet",
+                json!({
+                    "a": drawn_wires[ci],
+                    "b": drawn_wires[(ci + 1) % n_seg],
+                    "radius": eff_r
+                }),
+            ) {
+                if let Some(aid) = extract_fillet_arc_id_edit(&fres) {
+                    *slot = Some(aid);
+                    elbows_drawn += 1;
+                }
+            }
+        }
+    }
+
+    let mut ordered: Vec<String> = Vec::with_capacity(n_seg + elbows_drawn);
+    for (k, wid) in drawn_wires.iter().enumerate() {
+        ordered.push(wid.clone());
+        if k < n_cor {
+            if let Some(ref aid) = fillet_arcs[k] {
+                ordered.push(aid.clone());
+            }
+        }
+    }
+    Ok((ordered, elbows_drawn))
 }
 
 /// 단일 2D 스케치(일반 스케치 또는 `exact_face` 연동 스케치)의 코너 엘보우를 인플레이스로
@@ -1766,14 +1984,20 @@ pub fn edit_pipe_entry(
 
     let mut elbows_total = 0usize;
     let mut converted_to_3d = false;
+    let mut still_associative_3d = pipe.is_associative;
     let mut edited_features = 0usize;
 
+    // 다중 평면 배관(구버전 v0.6.0/v0.7.0 등 평면 전환 끊김이 있는 배관)에서 엘보우를 적용/수정하면
+    // 자동으로 단일 연속 3D 스케치(가능하면 가이드 바디 3축 연동 유지!)로 통합 치유합니다.
+    let has_disconnected_3d_corners =
+        pipe.runs.len() >= 2 || pipe.corners.iter().any(|c| c.is_3d_transition);
     let force_3d_rebuild = elbow_action == "convert_3d_all_elbows"
         || (path_replaced && pipe.runs[0].path_sketch_id.is_none())
-        || (pipe.is_3d_sketch_pipe && elbow_action != "keep");
+        || (pipe.is_3d_sketch_pipe && elbow_action != "keep")
+        || (has_disconnected_3d_corners && elbow_action != "keep");
 
     if force_3d_rebuild {
-        // === B안 핵심: 비평면 3D 전환 코너 포함 전 구간 3D 원호 엘보우 변환/재편집 ===
+        // === 단일 연속 3D 스케치 기반 전 코너 엘보우 편집/치유 (가이드 바디 3축 연동 자동 보존!) ===
         let n_cor = pipe.polyline_3d.len().saturating_sub(2);
         let mut desired_3d: Vec<Option<f64>> = vec![None; n_cor];
         for (ci, slot) in desired_3d.iter_mut().enumerate() {
@@ -1800,7 +2024,6 @@ pub fn edit_pipe_entry(
             };
         }
 
-        // 기존 다중 평면 보조 피처(OuterF2, JoinLegs, BoreF2) 정리 후 3D 스케치를 Outer 직전에 삽입!
         if pipe.owner_comp_id > 0 {
             let _ = run_cmd("component.activate", json!({ "component": pipe.owner_comp_id }));
         }
@@ -1809,20 +2032,52 @@ pub fn edit_pipe_entry(
         let primary_outer_id = pipe.runs[0].outer_feat_id;
         let primary_bore_id = pipe.runs[0].bore_feat_id;
 
-        let (sk3d_id, wire_ids, drawn_elbows) = if pipe.is_3d_sketch_pipe
+        let (sk3d_id, wire_ids, drawn_elbows, assoc_kept) = if pipe.is_3d_sketch_pipe
             && pipe.runs[0].path_sketch_id.is_some()
         {
-            // 이미 3D 스케치 배관이면 해당 3D 스케치를 그 자리에서 바로 수정!
+            // 이미 단일 3D 스케치 배관이면 해당 3D 스케치를 그 자리에서 수정 (링크 construction 참조 보존!)
             let sid = pipe.runs[0].path_sketch_id.unwrap();
-            let old_wires = pipe.runs[0].path_curves.clone();
+            let insp = run_cmd("sketch.inspect", json!({ "sketch": sid }))?;
+            let linked_refs_opt: Option<Vec<String>> = pipe
+                .polyline_3d
+                .iter()
+                .map(|&pt| find_linked_3d_vertex_ref(&insp, pt))
+                .collect();
+
+            // 비링크(drawn) 와이어(w*)만 삭제 (원본 construction 링크 j*는 그대로 보존, 가상 코너 q*는 자동 정리됨)
+            let non_linked_wires: Vec<String> = insp
+                .get("wires")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|w| w.get("link").and_then(|l| l.as_str()).is_none())
+                        .filter_map(|w| w.get("id").and_then(|v| v.as_str()))
+                        .filter(|id| id.starts_with('w'))
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+
             run_cmd("sketch.edit", json!({ "sketch": sid }))?;
-            if !old_wires.is_empty() {
-                let _ = run_cmd("sketch.delete", json!({ "entities": old_wires }));
+            if !non_linked_wires.is_empty() {
+                let _ = run_cmd("sketch.delete", json!({ "entities": non_linked_wires }));
             }
-            let (wids, cnt) = draw_3d_elbow_wires(&pipe.polyline_3d, &desired_3d)?;
+            let (wids, cnt) = draw_3d_filleted_lines_in_open_sketch(
+                &pipe.polyline_3d,
+                &desired_3d,
+                linked_refs_opt.as_deref(),
+            )?;
             let _ = run_cmd("sketch.finish", json!({}));
-            (sid, wids, cnt)
+            (sid, wids, cnt, linked_refs_opt.is_some())
         } else {
+            // 기존 다중 평면 배관 또는 2D 배관을 단일 3D 스케치로 통합 업그레이드!
+            // 가이드 바디 모서리와 일치하면 sketch.include_3d(construction=true) + coincident로 3축 연동까지 보존!
+            let guide_match = if elbow_action != "convert_3d_all_elbows" || pipe.is_associative {
+                find_matching_guide_body_edges(&pipe.body_name, &pipe.polyline_3d)
+            } else {
+                None
+            };
+
             let roll_pos = find_timeline_position(primary_outer_id).unwrap_or(0);
             run_cmd("timeline.roll_to", json!({ "position": roll_pos }))?;
             let sk_name = unique_root_prefix(&format!("{} Path3D", pipe.body_name), &[]);
@@ -1831,11 +2086,40 @@ pub fn edit_pipe_entry(
                 .get("sketch")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| PluginError::Trap("sketch.create3d returned no sketch id".into()))?;
-            let (wids, cnt) = draw_3d_elbow_wires(&pipe.polyline_3d, &desired_3d)?;
+
+            let mut linked_refs_opt: Option<Vec<String>> = None;
+            if let Some((ref gbody, ref mids)) = guide_match {
+                let refs: Vec<Value> = mids
+                    .iter()
+                    .map(|m| json!({ "edge": [m[0], m[1], m[2]], "body": gbody }))
+                    .collect();
+                if run_cmd(
+                    "sketch.include_3d",
+                    json!({ "refs": refs, "construction": true }),
+                )
+                .is_ok()
+                {
+                    let _ = run_cmd("sketch.finish", json!({}));
+                    if let Ok(insp) = run_cmd("sketch.inspect", json!({ "sketch": sid })) {
+                        linked_refs_opt = pipe
+                            .polyline_3d
+                            .iter()
+                            .map(|&pt| find_linked_3d_vertex_ref(&insp, pt))
+                            .collect();
+                    }
+                    let _ = run_cmd("sketch.edit", json!({ "sketch": sid }));
+                }
+            }
+
+            let (wids, cnt) = draw_3d_filleted_lines_in_open_sketch(
+                &pipe.polyline_3d,
+                &desired_3d,
+                linked_refs_opt.as_deref(),
+            )?;
             let _ = run_cmd("sketch.finish", json!({}));
             run_cmd("timeline.roll_to", json!({}))?;
             hide_browser_items(&[&sk_name]);
-            (sid, wids, cnt)
+            (sid, wids, cnt, linked_refs_opt.is_some())
         };
 
         // Primary Outer & Bore 피처를 새 3D 스케치로 인플레이스 연결!
@@ -1866,7 +2150,8 @@ pub fn edit_pipe_entry(
         }
 
         elbows_total = drawn_elbows;
-        converted_to_3d = true;
+        converted_to_3d = !pipe.is_3d_sketch_pipe;
+        still_associative_3d = assoc_kept;
     } else {
         // === 일반 2D 스케치 & v0.6.0 3축 연동 가이드 바디 배관 인플레이스 수정 ===
         if pipe.owner_comp_id > 0 {
@@ -2126,7 +2411,7 @@ pub fn edit_pipe_entry(
         }
     }
 
-    let still_associative = pipe.is_associative && !converted_to_3d;
+    let still_associative = still_associative_3d;
     log::log(
         Level::Info,
         &tr_ep!(

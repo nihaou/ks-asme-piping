@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS·ASME 배관 라우팅·피팅·밸브·형강",
- "version": "0.7.0",
+ "version": "0.7.1",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -1421,7 +1421,7 @@
        "oneOf": [
         {
          "const": "apply_all",
-         "title": "모든 평면 코너 엘보우 추가 / 반경 변경 (3축 연동 유지)"
+         "title": "모든 코너 엘보우 추가 / 반경 변경 (3D 전환 코너 치유 · 3축 연동 유지)"
         },
         {
          "const": "nearest_corner",
@@ -3671,7 +3671,9 @@
    "sketch.delete",
    "sketch.create3d",
    "sketch.line3d",
-   "sketch.arc3d"
+   "sketch.arc3d",
+   "sketch.include_3d",
+   "sketch.constraint.coincident"
   ],
   "limits": {
    "fuel": 50000000000,

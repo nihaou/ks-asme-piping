@@ -798,7 +798,9 @@ fn build_edit_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
         .count();
     let trans_c = pipe.corners.iter().filter(|c| c.is_3d_transition).count();
     let sharp_planar_c = total_c.saturating_sub(elbow_c + trans_c);
-    let mode_badge = if pipe.is_3d_sketch_pipe {
+    let mode_badge = if pipe.is_3d_sketch_pipe && pipe.is_associative {
+        tr_dlg!("[3D 3축 연동]", "[3D 3-Axis Assoc]")
+    } else if pipe.is_3d_sketch_pipe {
         tr_dlg!("[3D 스케치]", "[3D Sketch]")
     } else if pipe.is_associative {
         tr_dlg!("[3축 연동]", "[3-Axis Assoc]")
@@ -897,19 +899,19 @@ fn build_edit_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
             "Keeps existing elbows unchanged; applies only spec/material/path/end-flange changes.".to_string()
         ),
         _ => {
-            if pipe.is_associative && trans_c > 0 {
+            if trans_c > 0 {
                 tr_dlg!(
                     format!(
-                        "✓ 동일 평면 코너에 인플레이스 엘보우를 적용합니다(3축 연동 유지). 3D 전환 코너({trans_c}개)까지 둥글게 하려면 '전 코너 3D 엘보우 변환'을 선택하세요."
+                        "✓ 끊어진 3D 평면 전환 코너({trans_c}개)를 포함한 전체 {total_c}개 코너를 단일 연속 3D 경로로 자동 치유하고 엘보우를 적용합니다(가이드 바디 3축 연동 보존)."
                     ),
                     format!(
-                        "✓ Updates planar corners in-place (keeps 3-axis associativity). Choose 'Convert All 3D Corners' to also round {trans_c} 3D transition corner(s)."
+                        "✓ Auto-heals {trans_c} disconnected 3D transition corner(s) and applies elbows to all {total_c} corners in one continuous 3D path (preserves 3-axis link)."
                     )
                 )
             } else {
                 tr_dlg!(
-                    "✓ 기존 배관을 삭제하지 않고 인플레이스로 모든 코너 엘보우를 추가/변경합니다.".to_string(),
-                    "✓ Adds/updates all corner elbows in-place without deleting the pipe.".to_string()
+                    "✓ 기존 배관을 삭제하지 않고 인플레이스로 모든 코너 엘보우를 추가/변경합니다(3축 연동 유지).".to_string(),
+                    "✓ Adds/updates all corner elbows in-place without deleting the pipe (preserves 3-axis link).".to_string()
                 )
             }
         }

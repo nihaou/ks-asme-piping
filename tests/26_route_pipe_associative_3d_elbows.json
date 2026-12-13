@@ -22,7 +22,7 @@
         "mode": "edge_path",
         "associative": true,
         "joints_created": 2,
-        "elbow_corners": 1,
+        "elbow_corners": 2,
         "od_mm": 60.5,
         "hollowed": true,
         "start_flange": true,
