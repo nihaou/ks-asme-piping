@@ -62,8 +62,6 @@ pub struct SegmentPlacement {
     pub t_base: f64,
     pub t_final: f64,
     pub clamp_delta: f64,
-    pub t_min_safe: f64,
-    pub t_max_safe: f64,
     pub fits_cut: bool,
     pub snap: SnapKind,
 }
@@ -127,8 +125,6 @@ pub fn evaluate_segment_placement(
         t_base,
         t_final,
         clamp_delta,
-        t_min_safe: start_ref,
-        t_max_safe: end_ref,
         fits_cut,
         snap,
     }
@@ -362,8 +358,8 @@ fn build_valve_patches(p: &UnifiedParams) -> Map<String, Value> {
                 "valve_position".into(),
                 json!({
                     "hint": tr_dlg!(
-                        format!("파이프 Ø{detected_diameter_mm:.1}mm 감지 → DN{dn} (면간거리 L={ftf:.0}mm) | 미리보기 3D 화살표 방향 = +오프셋"),
-                        format!("Detected pipe Ø{detected_diameter_mm:.1}mm → DN{dn} (FtF={ftf:.0}mm) | 3D preview arrow = +offset")
+                        format!("파이프 Ø{detected_diameter_mm:.1}mm 감지 → DN{dn} (면간거리 L={ftf:.0}mm)"),
+                        format!("Detected pipe Ø{detected_diameter_mm:.1}mm → DN{dn} (FtF={ftf:.0}mm)")
                     )
                 }),
             );
@@ -546,8 +542,8 @@ fn build_flange_patches(p: &UnifiedParams) -> Map<String, Value> {
                 "attach_position".into(),
                 json!({
                     "hint": tr_dlg!(
-                        format!("파이프 Ø{detected_diameter_mm:.1}mm 감지 → DN{dn} {} | 미리보기 3D 화살표 = +오프셋", ftype.to_uppercase()),
-                        format!("Detected pipe Ø{detected_diameter_mm:.1}mm → DN{dn} {} | 3D preview arrow = +offset", ftype.to_uppercase())
+                        format!("파이프 Ø{detected_diameter_mm:.1}mm 감지 → DN{dn} {}", ftype.to_uppercase()),
+                        format!("Detected pipe Ø{detected_diameter_mm:.1}mm → DN{dn} {}", ftype.to_uppercase())
                     )
                 }),
             );

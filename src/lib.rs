@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.2 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.5.3 (craft:plugin@0.2.0)
 
 mod dialog;
 mod library;
@@ -3508,32 +3508,6 @@ fn attach_flange_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) ->
                 }
             }
         }
-        // 미리보기 전용 3D 위치 가이드(+방향 화살표 · 정중앙/끝단 스냅 강조 링 · 오프셋 이동 바)
-        if lib_ctx.is_preview {
-            if let Some(ref ci) = cut_info {
-                let seg_len = dist3(ci.seg_start, ci.seg_end);
-                let t_base_pt = dot3(sub3(ci.origin, ci.seg_start), ci.axis_dir);
-                let pl = dialog::evaluate_segment_placement(
-                    seg_len,
-                    t_base_pt,
-                    "click",
-                    0.5,
-                    user_off,
-                    cut_pipe_enabled,
-                    mid_cut_rel_min,
-                    mid_cut_rel_max,
-                );
-                routing::draw_preview_position_guides(
-                    ci.seg_start,
-                    ci.axis_dir,
-                    pipe_od,
-                    fspec.od,
-                    (z_end + gap * 0.5).max(15.0),
-                    &pl,
-                    &base_label,
-                );
-            }
-        }
 
         // 스케치/3D 모서리 앵커인 경우 1회만 월드 프레임을 해석해 맞댐쌍/가스켓에서 재사용(임시 평면 최소화)
         let (a_orig, a_norm) = resolve_anchor_frame(&anchor, &base_label)?;
@@ -3725,7 +3699,6 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
         seg_start: [f64; 3],
         seg_end: [f64; 3],
         axis_dir: [f64; 3],
-        click_on_axis: [f64; 3],
     }
 
     struct ValveAnchorPick {
@@ -3787,7 +3760,6 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                         seg_start,
                         seg_end,
                         axis_dir,
-                        click_on_axis,
                     }),
                 }
             }
@@ -4055,32 +4027,6 @@ fn insert_valve_entry(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> 
                         ),
                     );
                 }
-            }
-        }
-        // 미리보기 전용 3D 위치 가이드(+방향 화살표 · 정중앙/끝단 스냅 강조 링 · 오프셋 이동 바)
-        if lib_ctx.is_preview {
-            if let Some(ref ci) = cut_pipe_info {
-                let seg_len = dist3(ci.seg_start, ci.seg_end);
-                let t_click = dot3(sub3(ci.click_on_axis, ci.seg_start), ci.axis_dir);
-                let pl = dialog::evaluate_segment_placement(
-                    seg_len,
-                    t_click,
-                    pos,
-                    p.custom_t_ratio.unwrap_or(0.5),
-                    p.valve_offset.unwrap_or(0.0),
-                    should_cut,
-                    -valve_half_cut,
-                    valve_half_cut,
-                );
-                routing::draw_preview_position_guides(
-                    ci.seg_start,
-                    ci.axis_dir,
-                    pipe_od,
-                    fspec.od,
-                    valve_half_cut,
-                    &pl,
-                    &v_label,
-                );
             }
         }
 

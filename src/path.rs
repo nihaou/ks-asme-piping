@@ -313,17 +313,223 @@ pub fn unique_root_prefix(base: &str, suffixes: &[&str]) -> String {
     allocate_unique_prefix(base, suffixes, &mut used)
 }
 
+fn parse_vec2(v: &Value) -> Option<[f64; 2]> {
+    let arr = v.as_array()?;
+    if arr.len() < 2 {
+        return None;
+    }
+    let x = arr[0].as_f64()?;
+    let y = arr[1].as_f64()?;
+    if x.is_finite() && y.is_finite() {
+        Some([x, y])
+    } else {
+        None
+    }
+}
+
+/// 3D 모서리의 `(start, mid, end)` 세 점만으로 기준 평면을 전혀 만들지 않고
+/// 파라미터 `t ∈ [0, 1]`에서의 `(origin, unit_tangent)`를 순수 기하로 산출합니다.
+/// - 직선 모서리: `origin = lerp(start, end, t)`, `tangent = normalize(end - start)`
+/// - 원호 모서리: 세 점을 지나는 3D 원의 외심·법선·스윕각으로 정확한 접선 산출
+/// - 닫힌 원/퇴화 모서리는 `None`을 반환해 호출부 폴백으로 넘깁니다.
+fn eval_3d_edge_frame(
+    start: [f64; 3],
+    mid: [f64; 3],
+    end: [f64; 3],
+    t: f64,
+) -> Option<([f64; 3], [f64; 3])> {
+    let tc = t.clamp(0.0, 1.0);
+    let chord = sub3(end, start);
+    let chord_len = dist3(start, end);
+    if chord_len <= 0.05 {
+        return None;
+    }
+    let chord_dir = norm3(chord)?;
+    let mid_dev = point_to_line_dist(mid, start, chord_dir);
+
+    // 1) 직선 모서리
+    if mid_dev <= 0.05 {
+        let origin = add3(start, scale3(chord, tc));
+        return Some((origin, chord_dir));
+    }
+
+    // 2) 3D 원호 모서리 (세 점 start, mid, end를 지나는 원)
+    let a = sub3(mid, start);
+    let b = sub3(end, start);
+    let n_raw = cross3(a, b);
+    let n_len2 = dot3(n_raw, n_raw);
+    if n_len2 < 1e-12 {
+        return None;
+    }
+    let plane_n = norm3(n_raw)?;
+    let a_len2 = dot3(a, a);
+    let b_len2 = dot3(b, b);
+    // 3D 외심 오프셋: ((|a|^2 * (b x n_raw) + |b|^2 * (n_raw x a)) / (2 * |n_raw|^2))
+    let term1 = scale3(cross3(b, n_raw), a_len2);
+    let term2 = scale3(cross3(n_raw, a), b_len2);
+    let center = add3(start, scale3(add3(term1, term2), 1.0 / (2.0 * n_len2)));
+    let r = dist3(start, center);
+    if !r.is_finite() || r < 0.1 {
+        return None;
+    }
+
+    let u = norm3(sub3(start, center))?;
+    let v = norm3(cross3(plane_n, u))?;
+    let m_vec = sub3(mid, center);
+    let e_vec = sub3(end, center);
+    let two_pi = 2.0 * std::f64::consts::PI;
+    let a_m = dot3(m_vec, v).atan2(dot3(m_vec, u)).rem_euclid(two_pi);
+    let a_e = dot3(e_vec, v).atan2(dot3(e_vec, u)).rem_euclid(two_pi);
+
+    let (sweep, sign) = if a_m <= a_e {
+        (a_e, 1.0)
+    } else {
+        (-(two_pi - a_e), -1.0)
+    };
+    let ang = sweep * tc;
+    let (s, c) = ang.sin_cos();
+    let radial = add3(scale3(u, c), scale3(v, s));
+    let origin = add3(center, scale3(radial, r));
+    let tangent = norm3(scale3(add3(scale3(u, -s), scale3(v, c)), sign))?;
+    Some((origin, tangent))
+}
+
+fn dist_point_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = sub3(b, a);
+    let ab2 = dot3(ab, ab);
+    if ab2 < 1e-12 {
+        return dist3(p, a);
+    }
+    let u = (dot3(sub3(p, a), ab) / ab2).clamp(0.0, 1.0);
+    dist3(p, add3(a, scale3(ab, u)))
+}
+
+/// `BodyEdge` 앵커를 `model.edges` 읽기 전용 조회만으로 해석합니다(데이텀 평면 미생성).
+fn resolve_body_edge_frame(
+    body: &str,
+    edge_point: [f64; 3],
+    t: f64,
+) -> Option<([f64; 3], [f64; 3])> {
+    let edges = query_model_edges(body);
+    let mut best: Option<(f64, &ModelEdgeInfo)> = None;
+    for e in &edges {
+        let d_mid = dist3(edge_point, e.mid);
+        let d_seg = dist_point_to_segment(edge_point, e.start, e.end);
+        let d = d_mid.min(d_seg);
+        if best.map(|(bd, _)| d < bd).unwrap_or(true) {
+            best = Some((d, e));
+        }
+    }
+    let (best_d, edge) = best?;
+    if best_d > 5.0 {
+        return None;
+    }
+    eval_3d_edge_frame(edge.start, edge.mid, edge.end, t)
+}
+
+/// `SketchCurve` 앵커를 `sketch.inspect` 읽기 전용 조회만으로 해석합니다(데이텀 평면 미생성).
+/// 지원 곡선: `line`, `arc`(SolidCraft 표준 CCW `start_at -> end_at`), `circle`.
+fn resolve_sketch_curve_frame(
+    sketch: &Value,
+    curve_id: &str,
+    t: f64,
+) -> Option<([f64; 3], [f64; 3])> {
+    let info = run_cmd("sketch.inspect", json!({ "sketch": sketch })).ok()?;
+    let wp = info.get("world_plane").or_else(|| info.get("plane"))?;
+    let wo = wp.get("origin").and_then(parse_vec3)?;
+    let wx = wp.get("x_dir").and_then(parse_vec3)?;
+    let wy = wp.get("y_dir").and_then(parse_vec3)?;
+    let to_world_pt = |p2: [f64; 2]| add3(wo, add3(scale3(wx, p2[0]), scale3(wy, p2[1])));
+    let to_world_dir = |d2: [f64; 2]| norm3(add3(scale3(wx, d2[0]), scale3(wy, d2[1])));
+
+    let curves = info.get("curves")?.as_array()?;
+    let curve = curves
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(curve_id))?;
+    let ctype = curve.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let tc = t.clamp(0.0, 1.0);
+
+    match ctype {
+        "line" => {
+            let p0 = curve.get("start_at").and_then(parse_vec2)?;
+            let p1 = curve.get("end_at").and_then(parse_vec2)?;
+            let d2 = [p1[0] - p0[0], p1[1] - p0[1]];
+            let pt2 = [p0[0] + d2[0] * tc, p0[1] + d2[1] * tc];
+            let normal = to_world_dir(d2)?;
+            Some((to_world_pt(pt2), normal))
+        }
+        "arc" => {
+            let c2 = curve.get("center_at").and_then(parse_vec2)?;
+            let s2 = curve.get("start_at").and_then(parse_vec2)?;
+            let e2 = curve.get("end_at").and_then(parse_vec2)?;
+            let r = curve
+                .get("radius")
+                .and_then(|v| v.as_f64())
+                .unwrap_or_else(|| (s2[0] - c2[0]).hypot(s2[1] - c2[1]));
+            if !r.is_finite() || r < 1e-6 {
+                return None;
+            }
+            let two_pi = 2.0 * std::f64::consts::PI;
+            let a0 = (s2[1] - c2[1]).atan2(s2[0] - c2[0]);
+            let a1 = (e2[1] - c2[1]).atan2(e2[0] - c2[0]);
+            let mut sweep = (a1 - a0).rem_euclid(two_pi);
+            if sweep < 1e-9 {
+                sweep = two_pi;
+            }
+            let ang = a0 + sweep * tc;
+            let (sin_a, cos_a) = ang.sin_cos();
+            let pt2 = [c2[0] + r * cos_a, c2[1] + r * sin_a];
+            let dir2 = [-sin_a, cos_a];
+            let normal = to_world_dir(dir2)?;
+            Some((to_world_pt(pt2), normal))
+        }
+        "circle" => {
+            let c2 = curve.get("center_at").and_then(parse_vec2)?;
+            let r = curve.get("radius").and_then(|v| v.as_f64())?;
+            if !r.is_finite() || r < 1e-6 {
+                return None;
+            }
+            let ang = 2.0 * std::f64::consts::PI * tc;
+            let (sin_a, cos_a) = ang.sin_cos();
+            let pt2 = [c2[0] + r * cos_a, c2[1] + r * sin_a];
+            let dir2 = [-sin_a, cos_a];
+            let normal = to_world_dir(dir2)?;
+            Some((to_world_pt(pt2), normal))
+        }
+        _ => None,
+    }
+}
+
 /// `PathAnchor`의 정확한 월드 `(origin, unit_normal)`을 반환합니다.
-/// - `OriginNormal`은 기준 평면을 전혀 만들지 않고 즉시 반환합니다.
-/// - `SketchCurve`/`BodyEdge`는 `construct.plane.along_path` + `sketch.inspect`로 월드 좌표를 추출한 뒤
-///   임시 기준 평면·프로브 스케치를 `browser.visibility`로 즉시 숨깁니다.
+/// - `OriginNormal`: 즉시 반환 (데이텀 평면 0개).
+/// - `BodyEdge` / `SketchCurve`(직선·원호·원): `model.edges` / `sketch.inspect` 읽기 전용 순수 기하로
+///   즉시 해석하므로 뷰포트·타임라인에 불필요한 데이텀 평면과 프로브 스케치를 전혀 생성하지 않습니다.
+/// - 스플라인 등 특수 곡선만 `construct.plane.along_path`로 좌표 추출 후 `timeline.delete`로 즉시 완전 삭제합니다.
 pub fn resolve_anchor_frame(
     anchor: &PathAnchor,
     tag: &str,
 ) -> Result<([f64; 3], [f64; 3]), PluginError> {
-    if let PathAnchor::OriginNormal { origin, normal } = anchor {
-        return Ok((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
+    match anchor {
+        PathAnchor::OriginNormal { origin, normal } => {
+            return Ok((*origin, norm3(*normal).unwrap_or([0.0, 0.0, 1.0])));
+        }
+        PathAnchor::BodyEdge {
+            body,
+            edge_point,
+            t,
+        } => {
+            if let Some(frame) = resolve_body_edge_frame(body, *edge_point, *t) {
+                return Ok(frame);
+            }
+        }
+        PathAnchor::SketchCurve { sketch, curve, t } => {
+            if let Some(frame) = resolve_sketch_curve_frame(sketch, curve, *t) {
+                return Ok(frame);
+            }
+        }
     }
+
+    // 스플라인 등 비정형 곡선 폴백: 임시 기준 평면·프로브 스케치로 좌표 추출 직후 타임라인에서 즉시 삭제
     let safe_tag = unique_root_prefix(tag, &["_RefPl", "_RefSk"]);
     let temp_pl = format!("{safe_tag} _RefPl");
     create_anchor_plane(anchor, &temp_pl)?;
@@ -331,7 +537,14 @@ pub fn resolve_anchor_frame(
     run_cmd("sketch.create", json!({ "plane": temp_pl, "name": probe_sk }))?;
     run_cmd("sketch.finish", json!({}))?;
     let info = run_cmd("sketch.inspect", json!({ "sketch": probe_sk }))?;
-    hide_browser_items(&[&temp_pl, &probe_sk]);
+    let deleted = run_cmd(
+        "timeline.delete",
+        json!({ "features": [&probe_sk, &temp_pl] }),
+    )
+    .is_ok();
+    if !deleted {
+        hide_browser_items(&[&temp_pl, &probe_sk]);
+    }
     let wp = info.get("world_plane").or_else(|| info.get("plane"));
     if let Some(p) = wp {
         let origin = p.get("origin").and_then(parse_vec3);
@@ -1668,5 +1881,23 @@ mod tests {
         assert_eq!(second, "Valve GATE KS 10K DN50 #3");
         assert!(used.contains("Valve GATE KS 10K DN50 #2 PipeCutSk"));
         assert!(used.contains("Valve GATE KS 10K DN50 #3 _RefPl"));
+    }
+
+    #[test]
+    fn eval_3d_edge_frame_straight_and_arc() {
+        // Straight 3D edge along +X
+        let (o0, n0) = eval_3d_edge_frame([0.0, 10.0, 20.0], [150.0, 10.0, 20.0], [300.0, 10.0, 20.0], 0.0).unwrap();
+        assert!(dist3(o0, [0.0, 10.0, 20.0]) < 1e-9);
+        assert!(dist3(n0, [1.0, 0.0, 0.0]) < 1e-9);
+
+        let (o1, n1) = eval_3d_edge_frame([0.0, 10.0, 20.0], [150.0, 10.0, 20.0], [300.0, 10.0, 20.0], 1.0).unwrap();
+        assert!(dist3(o1, [300.0, 10.0, 20.0]) < 1e-9);
+        assert!(dist3(n1, [1.0, 0.0, 0.0]) < 1e-9);
+
+        // 90-deg circular arc in XY plane, center=(0,0,0), r=50, start=(50,0,0), mid=(50*cos45,50*sin45,0), end=(0,50,0)
+        let s45 = 50.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let (am, nm) = eval_3d_edge_frame([50.0, 0.0, 0.0], [s45, s45, 0.0], [0.0, 50.0, 0.0], 0.5).unwrap();
+        assert!(dist3(am, [s45, s45, 0.0]) < 1e-6);
+        assert!(dist3(nm, [-std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2, 0.0]) < 1e-6);
     }
 }

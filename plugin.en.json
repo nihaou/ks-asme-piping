@@ -1,7 +1,7 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.5.2",
+ "version": "0.5.3",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
@@ -3126,7 +3126,8 @@
    "select.set",
    "sketch.line",
    "sketch.arc.center_point",
-   "sketch.inspect"
+   "sketch.inspect",
+   "timeline.delete"
   ],
   "limits": {
    "fuel": 50000000000,
