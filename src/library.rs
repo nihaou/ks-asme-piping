@@ -95,6 +95,7 @@ pub enum MaterialPreset {
     CastIron,
     StructuralSteel,
     GasketPtfe,
+    Insulation,
 }
 
 impl MaterialPreset {
@@ -109,6 +110,7 @@ impl MaterialPreset {
             Some("cast_iron") | Some("ductile_iron") => Some(Self::CastIron),
             Some("ss400") | Some("ss275") | Some("structural_steel") => Some(Self::StructuralSteel),
             Some("gasket_ptfe") | Some("ptfe") | Some("epdm") => Some(Self::GasketPtfe),
+            Some("insulation") | Some("rockwool") => Some(Self::Insulation),
             _ => None,
         }
     }
@@ -124,6 +126,7 @@ impl MaterialPreset {
             Self::CastIron => "Ductile Cast Iron",
             Self::StructuralSteel => "Structural Steel (SS275/SS400)",
             Self::GasketPtfe => "PTFE / EPDM Gasket",
+            Self::Insulation => "Insulation (Rockwool/Al Cladding)",
         }
     }
 
@@ -138,6 +141,7 @@ impl MaterialPreset {
             Self::CastIron => 7.20,
             Self::StructuralSteel => 7.85,
             Self::GasketPtfe => 2.15,
+            Self::Insulation => 0.16,
         }
     }
 
@@ -153,7 +157,58 @@ impl MaterialPreset {
             Self::CastIron => ("#3E4248", 0.72, 0.56, 1.50),
             Self::StructuralSteel => ("#5D656E", 0.82, 0.48, 1.50),
             Self::GasketPtfe => ("#2B3036", 0.00, 0.65, 1.48),
+            Self::Insulation => ("#D4DCE3", 0.00, 0.45, 1.45),
         }
+    }
+
+    pub fn opacity(self) -> Option<f64> {
+        match self {
+            Self::Insulation => Some(0.42),
+            _ => None,
+        }
+    }
+
+    /// SolidCraft v0.70+ `physical_card` (SI 공학 물성 카드: 밀도 + 등방 탄성계수/푸아송비)
+    pub fn physical_card_json(self) -> Value {
+        let (family, designation, young_pa, nu) = match self {
+            Self::CarbonSteel => ("metal", "KS D 3507 SPP / ASTM A106 Gr.B", 205e9, 0.29),
+            Self::Sus304 => ("metal", "KS D 3576 STS304 / ASTM A312 TP304", 193e9, 0.29),
+            Self::Sus316 => ("metal", "KS D 3576 STS316 / ASTM A312 TP316", 193e9, 0.29),
+            Self::Galvanized => ("metal", "KS D 3507 SPP-G Galvanized Steel", 205e9, 0.29),
+            Self::Copper => ("metal", "KS D 5301 / ASTM B88 Copper", 117e9, 0.34),
+            Self::Pvc => ("other", "KS M 3401 / ASTM D1785 Rigid PVC", 2.9e9, 0.38),
+            Self::CastIron => ("metal", "KS D 4311 / ASTM A536 Ductile Iron", 168e9, 0.275),
+            Self::StructuralSteel => ("metal", "KS D 3503 SS275 / SS400", 205e9, 0.29),
+            Self::GasketPtfe => ("other", "KS B 1503 / ASME B16.21 PTFE Gasket", 0.5e9, 0.42),
+            Self::Insulation => ("other", "KS L 9102 Rockwool + Al Cladding", 0.05e9, 0.20),
+        };
+        json!({
+            "schema_version": 1,
+            "family": family,
+            "designation": designation,
+            "sources": [{
+                "id": "ks_asme_ref",
+                "kind": "public_reference",
+                "title": "KS / ASME Piping Engineering Reference"
+            }],
+            "properties": [
+                {
+                    "source_id": "ks_asme_ref",
+                    "data": { "kind": "density", "kg_m3": self.density_g_cm3() * 1000.0 }
+                },
+                {
+                    "source_id": "ks_asme_ref",
+                    "data": {
+                        "kind": "elasticity",
+                        "model": {
+                            "symmetry": "isotropic",
+                            "young_modulus_pa": young_pa,
+                            "poisson_ratio": nu
+                        }
+                    }
+                }
+            ]
+        })
     }
 }
 
@@ -250,8 +305,16 @@ impl PipingLibraryContext {
         if let Some(ref mut known) = self.known_materials {
             if !known.contains(name) {
                 let (color, metallic, roughness, ior) = mat.appearance_spec();
-                run_cmd(
-                    "material.create",
+                let mut args = if let Some(alpha) = mat.opacity() {
+                    // SolidCraft 규칙: 반투명(opacity < 1.0) 재질은 pbr 없이 스칼라 외관 사용
+                    json!({
+                        "name": name,
+                        "density_g_cm3": mat.density_g_cm3(),
+                        "color": color,
+                        "opacity": alpha,
+                        "physical_card": mat.physical_card_json()
+                    })
+                } else {
                     json!({
                         "name": name,
                         "density_g_cm3": mat.density_g_cm3(),
@@ -260,13 +323,69 @@ impl PipingLibraryContext {
                             "metallic": metallic,
                             "roughness": roughness,
                             "dielectric_ior": ior
-                        }
-                    }),
-                )?;
+                        },
+                        "physical_card": mat.physical_card_json()
+                    })
+                };
+                if run_cmd("material.create", args.clone()).is_err() {
+                    // 구버전 호스트 폴백: physical_card 제외 재시도
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.remove("physical_card");
+                    }
+                    run_cmd("material.create", args)?;
+                }
                 known.insert(name.to_string());
             }
         }
         Ok(name)
+    }
+
+    /// KS A 0503 / ASME A13.1 유체 서비스 식별 색상 재질을 바디에 적용합니다 (`material == default`일 때 사용).
+    pub fn apply_service_color_to_body(
+        &mut self,
+        body_name: &str,
+        fluid: crate::specs::FluidService,
+    ) -> Result<(), PluginError> {
+        if self.is_preview || body_name.trim().is_empty() {
+            return Ok(());
+        }
+        let mat_name = format!("Service {} ({})", fluid.code(), fluid.color_hex());
+        if self.known_materials.is_none() {
+            let mut set = HashSet::new();
+            if let Ok(list_res) = run_cmd("material.list", json!({})) {
+                if let Some(arr) = list_res.get("materials").and_then(|v| v.as_array()) {
+                    for m in arr {
+                        if let Some(n) = m.get("name").and_then(|v| v.as_str()) {
+                            set.insert(n.to_string());
+                        }
+                    }
+                }
+            }
+            self.known_materials = Some(set);
+        }
+        if let Some(ref mut known) = self.known_materials {
+            if !known.contains(&mat_name) {
+                let mut args = json!({
+                    "name": mat_name,
+                    "density_g_cm3": 7.85,
+                    "color": fluid.color_hex(),
+                    "pbr": { "metallic": 0.45, "roughness": 0.42, "dielectric_ior": 1.50 },
+                    "physical_card": MaterialPreset::CarbonSteel.physical_card_json()
+                });
+                if run_cmd("material.create", args.clone()).is_err() {
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.remove("physical_card");
+                    }
+                    let _ = run_cmd("material.create", args);
+                }
+                known.insert(mat_name.clone());
+            }
+        }
+        let _ = run_cmd(
+            "material.assign",
+            json!({ "bodies": [body_name], "material": mat_name }),
+        );
+        Ok(())
     }
 
     /// 생성된 바디에 사용자가 선택한 물리 재질(밀도 + PBR 외관)을 적용합니다.
@@ -1032,7 +1151,23 @@ pub fn piping_bom_metadata(
         || clean_base.starts_with("L-")
         || clean_base.starts_with("SHS")
         || clean_base.starts_with("RHS");
-    let (std_name, cat_name) = if low.contains("flange") || low.contains("flanges/") {
+    let (std_name, cat_name) = if low.contains("insulation") || low.contains("cladding") {
+        (
+            "KS L 9102 / ASTM C547",
+            if cfg!(feature = "en") { "Insulation" } else { "보온재" },
+        )
+    } else if low.contains("support")
+        || low.contains("ubolt")
+        || low.contains("u-bolt")
+        || low.contains("shoe")
+        || low.contains("hanger")
+        || low.contains("trunnion")
+    {
+        (
+            "MSS SP-58 / ASME B31.1",
+            if cfg!(feature = "en") { "Support" } else { "서포트" },
+        )
+    } else if low.contains("flange") || low.contains("flanges/") {
         (
             if is_asme { "ASME B16.5" } else { "KS B 1503" },
             if cfg!(feature = "en") { "Flange" } else { "플랜지" },
@@ -1064,6 +1199,8 @@ pub fn piping_bom_metadata(
     } else if low.contains("elbow")
         || low.contains("fittings/")
         || low.contains("reducer")
+        || low.contains("wye")
+        || low.contains("cross")
         || has_tok("tee")
     {
         (
@@ -1161,6 +1298,62 @@ pub fn is_preview_mode() -> bool {
         .ok()
         .and_then(|v| v.get("preview").and_then(|b| b.as_bool()))
         .unwrap_or(false)
+}
+
+/// SolidCraft v0.70+ `storage@0.1` 도면 내 플러그인 JSON 저장소 읽기.
+/// 미지원 호스트나 저장 데이터 미존재 시 `None`을 반환합니다.
+pub fn load_design_storage() -> Option<Value> {
+    let res = run_cmd("storage.get", json!({})).ok()?;
+    let doc = res.get("document")?;
+    if doc.is_null() {
+        None
+    } else {
+        Some(doc.clone())
+    }
+}
+
+/// SolidCraft v0.70+ `storage@0.1` 도면 내 플러그인 JSON 저장소에 RFC 7396 병합 패치를 기록합니다.
+/// 기존 문서가 없으면 `storage.set`으로 최초 생성하며, 구버전 호스트/프리뷰에서는 안전하게 무시됩니다.
+pub fn save_design_storage_patch(patch: Value, is_preview: bool) {
+    if is_preview {
+        return;
+    }
+    if run_cmd("storage.patch", json!({ "patch": patch })).is_err() {
+        let _ = run_cmd("storage.set", json!({ "document": patch }));
+    }
+}
+
+/// 컴포넌트에 라인 번호·유체 서비스·보온 두께 메타데이터를 추가 기록합니다.
+pub fn attach_line_service_metadata(
+    comp_id: u64,
+    line_number: Option<&str>,
+    fluid: Option<crate::specs::FluidService>,
+    insulation_mm: f64,
+) {
+    if comp_id == 0 {
+        return;
+    }
+    let has_line = line_number.map(|s| !s.trim().is_empty()).unwrap_or(false);
+    if !has_line && fluid.is_none() && insulation_mm < 0.5 {
+        return;
+    }
+    let mut props = serde_json::Map::new();
+    if let Some(ln) = line_number.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        props.insert("line_number".into(), json!(ln));
+    }
+    if let Some(fl) = fluid {
+        props.insert("fluid_service".into(), json!(fl.code()));
+    }
+    if insulation_mm >= 0.5 {
+        props.insert("insulation_mm".into(), json!(format!("{insulation_mm:.0}mm")));
+    }
+    let _ = run_cmd(
+        "component.metadata.set",
+        json!({
+            "component": comp_id,
+            "properties": Value::Object(props)
+        }),
+    );
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! SolidCraft KS·ASME 배관·피팅·플랜지·형강 3D 생성 & 실시간 BOM 패널 플러그인 v0.7.0 (craft:plugin@0.2.0)
+//! SolidCraft KS·ASME 배관·피팅·플랜지·밸브·서포트·형강 3D 생성 & 공학 검증 플러그인 v0.9.0 (craft:plugin@0.2.0)
 
 mod dialog;
 mod edit_pipe;
@@ -7,6 +7,7 @@ mod panel;
 mod path;
 mod routing;
 mod specs;
+mod support;
 
 use library::{
     create_cylindrical_joint_along_axis, create_rigid_group, create_rigid_joint_on_face,
@@ -23,7 +24,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use specs::{
     detect_dn_from_diameter, find_angle, find_channel, find_fitting, find_flange, find_hbeam,
-    find_ipe, find_pipe, find_pipe_default, find_sq_tube, find_valve, FlangeSpec, Standard,
+    find_ipe, find_pipe, find_pipe_default, find_sq_tube, find_valve, FluidService, FlangeSpec,
+    Standard,
 };
 
 wit_bindgen::generate!({
@@ -249,6 +251,30 @@ pub(crate) struct UnifiedParams {
     pub(crate) part_source: Option<String>,
     #[serde(default)]
     pub(crate) material: Option<String>,
+
+    // v0.9.0 상용 실무 배관 확장 (보온재 · 라인번호 · 유체 서비스 · 편심 레듀서 · 서포트 · 공학 검증)
+    #[serde(default)]
+    pub(crate) insulation_thickness: Option<f64>,
+    #[serde(default)]
+    pub(crate) line_number: Option<String>,
+    #[serde(default)]
+    pub(crate) fluid_service: Option<String>,
+    #[serde(default)]
+    pub(crate) reducer_kind: Option<String>,
+    #[serde(default)]
+    pub(crate) support_type: Option<String>,
+    #[serde(default)]
+    pub(crate) shoe_height: Option<f64>,
+    #[serde(default)]
+    pub(crate) rod_length: Option<f64>,
+    #[serde(default)]
+    pub(crate) repeat_spacing_mm: Option<f64>,
+    #[serde(default)]
+    pub(crate) min_clearance_mm: Option<f64>,
+    #[serde(default)]
+    pub(crate) flow_rate_m3h: Option<f64>,
+    #[serde(default)]
+    pub(crate) highlight_clashes: Option<bool>,
 }
 
 macro_rules! tr {
@@ -2066,9 +2092,24 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
             // 직선 이경 레듀샤가 본관 끝단에 붙으면 본관 끝단 플랜지는 자동 생략(레듀샤 끝단 플랜지 옵션 사용)
             let use_end = add_flange && !close_loop && !reducer_joined && side_end;
 
+            let ins_t = p.insulation_thickness.unwrap_or(0.0).max(0.0);
+            let line_no = p
+                .line_number
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let fluid = FluidService::from_opt(p.fluid_service.as_deref());
+
             // 플랜지를 개별 컴포넌트/바디로 분리하는 경우 배관 컴포넌트를 먼저 닫고 형제 컴포넌트로 생성
             if use_sep_flanges {
-                lib_ctx.apply_material_to_body(&actual_body)?;
+                if lib_ctx.material.is_some() {
+                    lib_ctx.apply_material_to_body(&actual_body)?;
+                } else if let Some(fl) = fluid {
+                    lib_ctx.apply_service_color_to_body(&actual_body, fl)?;
+                }
+                if let Some(cid) = pipe_comp_id {
+                    library::attach_line_service_metadata(cid, line_no, fluid, ins_t);
+                }
                 lib_ctx.finish_parametric_component(pipe_comp_id);
             }
 
@@ -2249,16 +2290,196 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
 
             // 플랜지를 파이프와 결합(!use_sep_flanges)한 경우 결합 완료 후 배관 컴포넌트에 재질 적용 및 마무리
             if !use_sep_flanges {
-                lib_ctx.apply_material_to_body(&actual_body)?;
+                if lib_ctx.material.is_some() {
+                    lib_ctx.apply_material_to_body(&actual_body)?;
+                } else if let Some(fl) = fluid {
+                    lib_ctx.apply_service_color_to_body(&actual_body, fl)?;
+                }
+                if let Some(cid) = pipe_comp_id {
+                    library::attach_line_service_metadata(cid, line_no, fluid, ins_t);
+                }
                 lib_ctx.finish_parametric_component(pipe_comp_id);
+            }
+
+            // 라인 번호·유체 서비스·보온 사양을 도면 내 storage@0.1에 기록
+            if line_no.is_some() || fluid.is_some() || ins_t >= 1.0 {
+                library::save_design_storage_patch(
+                    json!({
+                        "last_line": {
+                            "line_number": line_no.unwrap_or(""),
+                            "fluid_service": fluid.map(|f| f.code()).unwrap_or("none"),
+                            "dn": dn,
+                            "insulation_mm": ins_t
+                        }
+                    }),
+                    lib_ctx.is_preview,
+                );
+            }
+
+            // 6) 반투명 배관 보온재 피복 (insulation_thickness >= 1mm, 형제 컴포넌트, 기준 평면 0개, 0.2mm 간극으로 간섭 오탐 방지)
+            let mut insulation_body: Option<String> = None;
+            if ins_t >= 1.0 {
+                let ins_od = spec.od + 2.0 * ins_t;
+                let ins_id = spec.od + 0.4;
+                let ins_label = format!("Insulation {std_str} DN{dn} t{ins_t:.0}mm {}", main_path.short_ref_tag());
+                let ins_pn = format!("INS-{std_str}-DN{dn}-T{ins_t:.0}");
+                let ins_desc = format!(
+                    "Pipe Insulation {std_str} DN{dn} t={ins_t:.0}mm (OD {ins_od:.1}mm, KS L 9102 / ASTM C547)"
+                );
+                let ins_comp = lib_ctx.begin_parametric_component_with_bom(
+                    &ins_label,
+                    &ins_pn,
+                    &ins_desc,
+                    "KS L 9102 / ASTM C547",
+                    tr!("보온재", "Insulation"),
+                    Some(MaterialPreset::Insulation.material_name()),
+                    None,
+                )?;
+                let ins_plan = match &main_path {
+                    ResolvedPath::Edges { body, edges } => {
+                        build_associative_edge_sketches(body, edges, &ins_label, &edge_corner_radii, close_loop)
+                    }
+                    ResolvedPath::Sketch { .. } => None,
+                };
+                let actual_ins = if let Some(ref iplan) = ins_plan {
+                    let first_r = &iplan.runs[0];
+                    let io = run_cmd(
+                        "solid.pipe",
+                        json!({
+                            "path_sketch": first_r.sketch_name,
+                            "path": first_r.curves,
+                            "diameter": ins_od,
+                            "operation": "new",
+                            "body_name": ins_label,
+                            "name": format!("{ins_label} Outer")
+                        }),
+                    )?;
+                    let base_ins = io
+                        .get("created_bodies")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&ins_label)
+                        .to_string();
+                    if iplan.runs.len() >= 2 {
+                        let mut legs: Vec<String> = Vec::new();
+                        for (ri, r) in iplan.runs.iter().enumerate().skip(1) {
+                            let ln = format!("{base_ins} Leg{}", ri + 1);
+                            if let Ok(lo) = run_cmd(
+                                "solid.pipe",
+                                json!({
+                                    "path_sketch": r.sketch_name,
+                                    "path": r.curves,
+                                    "diameter": ins_od,
+                                    "operation": "new",
+                                    "body_name": ln,
+                                    "name": format!("{base_ins} OuterF{}", ri + 1)
+                                }),
+                            ) {
+                                let al = lo
+                                    .get("created_bodies")
+                                    .and_then(|v| v.as_array())
+                                    .and_then(|a| a.first())
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(&ln)
+                                    .to_string();
+                                legs.push(al);
+                            }
+                        }
+                        if !legs.is_empty() {
+                            let _ = run_cmd(
+                                "solid.combine",
+                                json!({
+                                    "operation": "join",
+                                    "target": base_ins,
+                                    "tools": legs,
+                                    "name": format!("{base_ins} JoinLegs")
+                                }),
+                            );
+                        }
+                    }
+                    let mut ibores: Vec<String> = Vec::new();
+                    for (ri, r) in iplan.runs.iter().enumerate() {
+                        let bn = format!("{base_ins} BoreTool{}", ri + 1);
+                        if let Ok(bo) = run_cmd(
+                            "solid.pipe",
+                            json!({
+                                "path_sketch": r.sketch_name,
+                                "path": r.curves,
+                                "diameter": ins_id,
+                                "operation": "new",
+                                "body_name": bn,
+                                "name": format!("{base_ins} BoreF{}", ri + 1)
+                            }),
+                        ) {
+                            let ab = bo
+                                .get("created_bodies")
+                                .and_then(|v| v.as_array())
+                                .and_then(|a| a.first())
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&bn)
+                                .to_string();
+                            ibores.push(ab);
+                        }
+                    }
+                    if !ibores.is_empty() {
+                        let _ = run_cmd(
+                            "solid.combine",
+                            json!({
+                                "operation": "cut",
+                                "target": base_ins,
+                                "tools": ibores,
+                                "name": format!("{base_ins} Bore")
+                            }),
+                        );
+                    }
+                    let sk_refs: Vec<&str> = iplan.all_sketches.iter().map(|s| s.as_str()).collect();
+                    hide_browser_items(&sk_refs);
+                    base_ins
+                } else {
+                    let io = run_cmd(
+                        "solid.pipe",
+                        main_path.solid_pipe_args(
+                            ins_od,
+                            "new",
+                            None,
+                            &format!("{ins_label} Outer"),
+                            Some(&ins_label),
+                        ),
+                    )?;
+                    let base_ins = io
+                        .get("created_bodies")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&ins_label)
+                        .to_string();
+                    let _ = run_cmd(
+                        "solid.pipe",
+                        main_path.solid_pipe_args(
+                            ins_id,
+                            "cut",
+                            Some(&[base_ins.as_str()]),
+                            &format!("{base_ins} Bore"),
+                            None,
+                        ),
+                    );
+                    base_ins
+                };
+                lib_ctx.apply_preset_material_to_body(&actual_ins, MaterialPreset::Insulation)?;
+                if let Some(cid) = ins_comp {
+                    library::attach_line_service_metadata(cid, line_no, fluid, ins_t);
+                }
+                lib_ctx.finish_parametric_component(ins_comp);
+                insulation_body = Some(actual_ins);
             }
 
             let path_info = main_path.summary_json();
             log::log(
                 Level::Info,
                 &tr!(
-                    format!("경로 배관 라우팅 완료: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag()),
-                    format!("Route pipe completed: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
+                    format!("경로 배관 라우팅 완료: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, insulation={ins_t:.0}mm, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag()),
+                    format!("Route pipe completed: {actual_body} (mode={}, associative={is_associative}, joints={joints_created}, path={path_info}, elbow_corners={elbow_applied_count}, tee={tee_joined}, reducer={reducer_joined}, insulation={ins_t:.0}mm, hollowed={hollowed}, flanges={start_flange_ok}/{end_flange_ok}/{branch_flange_ok}/{reducer_flange_ok})", main_path.mode_tag())
                 ),
             );
             let mut reply = json!({
@@ -2281,8 +2502,22 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
                 "branch_flange": branch_flange_ok,
                 "reducer_flange": reducer_flange_ok
             });
-            if let (Some(r_mm), Some(obj)) = (applied_elbow_radius_mm, reply.as_object_mut()) {
-                obj.insert("elbow_radius_mm".into(), json!(r_mm));
+            if let Some(obj) = reply.as_object_mut() {
+                if let Some(r_mm) = applied_elbow_radius_mm {
+                    obj.insert("elbow_radius_mm".into(), json!(r_mm));
+                }
+                if ins_t >= 1.0 {
+                    obj.insert("insulation_mm".into(), json!(ins_t));
+                    if let Some(ib) = insulation_body {
+                        obj.insert("insulation_body".into(), json!(ib));
+                    }
+                }
+                if let Some(ln) = line_no {
+                    obj.insert("line_number".into(), json!(ln));
+                }
+                if let Some(fl) = fluid {
+                    obj.insert("fluid_service".into(), json!(fl.code()));
+                }
             }
             return Ok(reply.to_string());
         }
@@ -2476,10 +2711,80 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
         )?;
     }
 
-    lib_ctx.apply_material_to_body(&body)?;
+    let ins_t = p.insulation_thickness.unwrap_or(0.0).max(0.0);
+    let line_no = p
+        .line_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fluid = FluidService::from_opt(p.fluid_service.as_deref());
+
+    if lib_ctx.material.is_some() {
+        lib_ctx.apply_material_to_body(&body)?;
+    } else if let Some(fl) = fluid {
+        lib_ctx.apply_service_color_to_body(&body, fl)?;
+    }
+    if let Some(cid) = comp_id {
+        library::attach_line_service_metadata(cid, line_no, fluid, ins_t);
+    }
     lib_ctx.finish_parametric_component(comp_id);
 
-    Ok(json!({
+    let mut insulation_body: Option<String> = None;
+    if ins_t >= 1.0 && pipe_body_len > 2.0 {
+        let ins_od = spec.od + 2.0 * ins_t;
+        let ins_id = spec.od + 0.4;
+        let ins_label = format!("Insulation {std_str} DN{dn} t{ins_t:.0}mm L{pipe_body_len:.0}");
+        let ins_pn = format!("INS-{std_str}-DN{dn}-T{ins_t:.0}");
+        let ins_desc = format!(
+            "Pipe Insulation {std_str} DN{dn} t={ins_t:.0}mm L={pipe_body_len:.0}mm (OD {ins_od:.1}mm, KS L 9102 / ASTM C547)"
+        );
+        let ins_comp = lib_ctx.begin_parametric_component_with_bom(
+            &ins_label,
+            &ins_pn,
+            &ins_desc,
+            "KS L 9102 / ASTM C547",
+            tr!("보온재", "Insulation"),
+            Some(MaterialPreset::Insulation.material_name()),
+            None,
+        )?;
+        let io = run_cmd(
+            "solid.cylinder",
+            json!({
+                "diameter": ins_od,
+                "height": pipe_body_len,
+                "base": [0.0, 0.0, z_pipe_start],
+                "operation": "new",
+                "name": format!("{ins_label} Outer"),
+                "body_name": ins_label
+            }),
+        )?;
+        let actual_ins = io
+            .get("created_bodies")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or(&ins_label)
+            .to_string();
+        run_cmd(
+            "solid.cylinder",
+            json!({
+                "diameter": ins_id,
+                "height": pipe_body_len + 2.0,
+                "base": [0.0, 0.0, z_pipe_start - 1.0],
+                "operation": "cut",
+                "targets": [actual_ins],
+                "name": format!("{ins_label} Bore")
+            }),
+        )?;
+        lib_ctx.apply_preset_material_to_body(&actual_ins, MaterialPreset::Insulation)?;
+        if let Some(cid) = ins_comp {
+            library::attach_line_service_metadata(cid, line_no, fluid, ins_t);
+        }
+        lib_ctx.finish_parametric_component(ins_comp);
+        insulation_body = Some(actual_ins);
+    }
+
+    let mut reply = json!({
         "status": "ok",
         "body": body,
         "material": lib_ctx.material_name(),
@@ -2493,8 +2798,22 @@ fn make_pipe(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result<St
         "id_mm": id,
         "start_flange": use_start,
         "end_flange": use_end
-    })
-    .to_string())
+    });
+    if let Some(obj) = reply.as_object_mut() {
+        if ins_t >= 1.0 {
+            obj.insert("insulation_mm".into(), json!(ins_t));
+            if let Some(ib) = insulation_body {
+                obj.insert("insulation_body".into(), json!(ib));
+            }
+        }
+        if let Some(ln) = line_no {
+            obj.insert("line_number".into(), json!(ln));
+        }
+        if let Some(fl) = fluid {
+            obj.insert("fluid_service".into(), json!(fl.code()));
+        }
+    }
+    Ok(reply.to_string())
 }
 
 // ============================================================================
@@ -2759,6 +3078,50 @@ fn make_fitting(p: &UnifiedParams, lib_ctx: &mut PipingLibraryContext) -> Result
             let h_cone = (h_total - 2.0 * t_end).max(5.0);
             let od2 = pipe2.od;
             let id2 = pipe2.id();
+            let red_kind = p.reducer_kind.as_deref().unwrap_or("concentric");
+            let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
+
+            if red_kind == "eccentric_bop" || red_kind == "eccentric_top" {
+                let is_bop = red_kind == "eccentric_bop";
+                let flat_tag = if is_bop { "BOP" } else { "TOP" };
+                let flat_dir = if is_bop { [0.0, -1.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                let label = format!("EccReducer {flat_tag} {std_str} DN{dn}xDN{dn2} SCH{}", pipe.sch);
+                let pn = format!("ERED-{std_str}-DN{dn}xDN{dn2}-{flat_tag}-SCH{}", pipe.sch);
+                let desc = format!("Eccentric Reducer ({flat_tag}) {std_str} DN{dn}xDN{dn2} SCH{} ({std_code})", pipe.sch);
+                log::log(Level::Info, &tr!(format!("편심 리듀서 생성: {label} (H={h_total}mm)"), format!("Created eccentric reducer: {label} (H={h_total}mm)")));
+                let comp_id = lib_ctx.begin_parametric_component_with_bom(
+                    &label,
+                    &pn,
+                    &desc,
+                    std_code,
+                    tr!("피팅", "Fitting"),
+                    None,
+                    None,
+                )?;
+                let (actual, _) = routing::build_eccentric_reducer_solid(
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    flat_dir,
+                    od,
+                    id,
+                    od2,
+                    id2,
+                    h_total,
+                    &label,
+                )?;
+                lib_ctx.apply_material_to_body(&actual)?;
+                lib_ctx.finish_parametric_component(comp_id);
+                return Ok(json!({
+                    "status": "ok",
+                    "body": actual,
+                    "reducer_kind": red_kind,
+                    "material": lib_ctx.material_name(),
+                    "height_mm": h_total,
+                    "od1_mm": od,
+                    "od2_mm": od2
+                })
+                .to_string());
+            }
 
             let label = format!("Reducer {std_str} DN{dn}xDN{dn2} SCH{}", pipe.sch);
             let body = label.clone();
@@ -5257,6 +5620,8 @@ impl Guest for PipingPlugin {
             "attach-flange" => attach_flange_entry(&p, &mut lib_ctx),
             "insert-valve" => insert_valve_entry(&p, &mut lib_ctx),
             "extend-pipe" => routing::extend_pipe_entry(&p, &mut lib_ctx),
+            "place-support" => support::place_support_entry(&p, &mut lib_ctx),
+            "check-piping" => support::check_piping_entry(&p, is_preview),
             "make" => match p.category.as_deref().unwrap_or("pipe") {
                 "pipe" => make_pipe(&p, &mut lib_ctx),
                 "fitting" => make_fitting(&p, &mut lib_ctx),

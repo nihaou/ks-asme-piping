@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Piping Clash &amp; Hydraulic Audit</title>
+  <path d="M8 22L28 22L28 38L8 38Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round"/>
+  <path d="M28 22L44 22L44 38L28 38Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round"/>
+  <circle cx="40" cy="38" r="15" fill="#b9ddf8" stroke="#236ead" stroke-width="3.2"/>
+  <path d="M33 38L38 43L48 32" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M51 49L58 56" fill="none" stroke="#34465b" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M12 13L26 13" fill="none" stroke="#236ead" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M22 9L26 13L22 17" fill="none" stroke="#236ead" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,34 @@
+{
+  "entry": "extend-pipe",
+  "description": "Attach flat-on-bottom (BOP) eccentric reducer DN50xDN40 with hollow solid.loft and aligned outlet flange on ExistingPipe end face",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "extend_type": "reducer",
+    "reducer_dn2": "40",
+    "reducer_kind": "eccentric_bop",
+    "add_end_flange": true,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "reducer",
+        "detected_dns": [50],
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

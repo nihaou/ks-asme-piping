@@ -1,0 +1,39 @@
+{
+  "entry": "extend-pipe",
+  "description": "Insert 45-degree forged Lateral Wye (DN50xDN40) mid-pipe with 2C auto-cut, end flange, and cylindrical slide+spin joint",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "extend_type": "wye45",
+    "branch_dn": "40",
+    "tee_branch_length": 0.0,
+    "bend_angle_deg": 0.0,
+    "cut_existing_pipe": true,
+    "joint_mode": "auto",
+    "add_end_flange": true,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "material": "sus304",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "wye45",
+        "detected_dns": [40],
+        "main_pipe_tapped": true,
+        "joints_created": 1,
+        "material": "SUS304"
+      }
+    },
+    "model": {
+      "body_count": 4
+    },
+    "tolerance": 0.001
+  }
+}

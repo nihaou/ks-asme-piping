@@ -1,0 +1,36 @@
+{
+  "entry": "extend-pipe",
+  "description": "Attach 4-way forged Cross fitting (DN50) on ExistingPipe end face with rigid joint and branch exit flange",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 3, "point": [300.0, -16.0, -23.0]}
+    ],
+    "extend_type": "cross",
+    "branch_dn": "same",
+    "tee_branch_length": 0.0,
+    "bend_angle_deg": 0.0,
+    "joint_mode": "auto",
+    "add_end_flange": true,
+    "standard": "ks",
+    "auto_detect_dn": true,
+    "dn": "100",
+    "material": "carbon_steel",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "extend-pipe",
+        "extend_type": "cross",
+        "detected_dns": [50],
+        "joints_created": 1
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

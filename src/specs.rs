@@ -784,6 +784,144 @@ pub fn tee_branch_m(main_dn: u16, branch_dn: u16, main_od: f64) -> f64 {
     raw.max((main_od * 0.5 + 16.0).ceil()).min(main_c)
 }
 
+/// ASME B31.1 / KS 표준 수배관 최대 지지 간격 (m)
+pub fn asme_b31_1_support_span_m(dn: u16) -> f64 {
+    match dn {
+        0..=25 => 2.1,
+        26..=32 => 2.4,
+        33..=40 => 2.7,
+        41..=50 => 3.0,
+        51..=65 => 3.4,
+        66..=80 => 3.7,
+        81..=100 => 4.3,
+        101..=125 => 4.9,
+        126..=150 => 5.2,
+        151..=200 => 5.8,
+        201..=250 => 6.7,
+        251..=300 => 7.0,
+        _ => 7.6,
+    }
+}
+
+/// KS A 0503 / ASME A13.1 산업 배관 유체 서비스 규격
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FluidService {
+    Cw,
+    Stm,
+    Air,
+    Oil,
+    Gas,
+    Chm,
+}
+
+impl FluidService {
+    pub fn from_opt(s: Option<&str>) -> Option<Self> {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("cw") | Some("water") => Some(Self::Cw),
+            Some("stm") | Some("steam") => Some(Self::Stm),
+            Some("air") => Some(Self::Air),
+            Some("oil") => Some(Self::Oil),
+            Some("gas") => Some(Self::Gas),
+            Some("chm") | Some("chemical") => Some(Self::Chm),
+            _ => None,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Cw => "CW",
+            Self::Stm => "STM",
+            Self::Air => "AIR",
+            Self::Oil => "OIL",
+            Self::Gas => "GAS",
+            Self::Chm => "CHM",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        if cfg!(feature = "en") {
+            match self {
+                Self::Cw => "Cooling / Process Water (CW)",
+                Self::Stm => "Steam (STM)",
+                Self::Air => "Compressed Air (AIR)",
+                Self::Oil => "Oil / Hydraulic (OIL)",
+                Self::Gas => "Process / Fuel Gas (GAS)",
+                Self::Chm => "Chemical Process (CHM)",
+            }
+        } else {
+            match self {
+                Self::Cw => "냉각수·용수 (CW)",
+                Self::Stm => "증기·스팀 (STM)",
+                Self::Air => "압축공기 (AIR)",
+                Self::Oil => "오일·유압 (OIL)",
+                Self::Gas => "연료·공정가스 (GAS)",
+                Self::Chm => "화학·공정유체 (CHM)",
+            }
+        }
+    }
+
+    pub fn density_kg_m3(self) -> f64 {
+        match self {
+            Self::Cw => 1000.0,
+            Self::Stm => 5.0,
+            Self::Air => 8.0,
+            Self::Oil => 880.0,
+            Self::Gas => 1.2,
+            Self::Chm => 1100.0,
+        }
+    }
+
+    pub fn max_velocity_m_s(self) -> f64 {
+        match self {
+            Self::Cw => 2.5,
+            Self::Stm => 30.0,
+            Self::Air => 18.0,
+            Self::Oil => 2.0,
+            Self::Gas => 20.0,
+            Self::Chm => 2.0,
+        }
+    }
+
+    pub fn color_hex(self) -> &'static str {
+        match self {
+            Self::Cw => "#2E7D52",
+            Self::Stm => "#B53838",
+            Self::Air => "#3B7EB8",
+            Self::Oil => "#8F6232",
+            Self::Gas => "#C49B27",
+            Self::Chm => "#7A4E9E",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PipeHydraulicResult {
+    pub velocity_m_s: f64,
+    pub pressure_drop_kpa_per_100m: f64,
+    pub max_rec_velocity_m_s: f64,
+    pub over_velocity: bool,
+    pub fluid_mass_kg_per_m: f64,
+}
+
+/// 배관 내경(`id_mm`), 설계 유량(`flow_m3h`), 유체 서비스 기준 유속(m/s)·압력손실(kPa/100m)·단위길이당 유체 중량(kg/m) 산출
+pub fn calc_pipe_hydraulics(id_mm: f64, flow_m3h: f64, fluid: FluidService) -> PipeHydraulicResult {
+    let d_m = (id_mm / 1000.0).max(0.001);
+    let area_m2 = std::f64::consts::FRAC_PI_4 * d_m * d_m;
+    let q_m3s = flow_m3h.max(0.0) / 3600.0;
+    let vel = q_m3s / area_m2;
+    let rho = fluid.density_kg_m3();
+    // 상용 강관 난류 영역 대표 마찰계수 f ≈ 0.020 기준 Darcy-Weisbach 압력손실 (kPa / 100m)
+    let dp_pa_100m = 0.020 * (100.0 / d_m) * (rho * vel * vel * 0.5);
+    let max_v = fluid.max_velocity_m_s();
+    PipeHydraulicResult {
+        velocity_m_s: vel,
+        pressure_drop_kpa_per_100m: dp_pa_100m / 1000.0,
+        max_rec_velocity_m_s: max_v,
+        over_velocity: vel > max_v,
+        fluid_mass_kg_per_m: area_m2 * rho,
+    }
+}
+
 
 // ============================================================================
 // 6. KS D 3502 형강 테이블 (H형강 18종 / ㄷ형강 13종, 단위: mm / kg)
@@ -1019,5 +1157,19 @@ mod tests {
         // Reducing Tee DN100xDN50: ~88-89mm
         let m_100_50 = tee_branch_m(100, 50, 114.3);
         assert!((84.0..=92.0).contains(&m_100_50));
+    }
+
+    #[test]
+    fn hydraulics_and_support_span_are_accurate() {
+        assert_eq!(asme_b31_1_support_span_m(50), 3.0);
+        assert_eq!(asme_b31_1_support_span_m(100), 4.3);
+        // DN50 KS SPP (ID=52.9mm), Q=15 m3/h CW -> v ≈ 1.896 m/s (within 2.5 m/s)
+        let h_ok = calc_pipe_hydraulics(52.9, 15.0, FluidService::Cw);
+        assert!((h_ok.velocity_m_s - 1.896).abs() < 0.02);
+        assert!(!h_ok.over_velocity);
+        assert!((h_ok.fluid_mass_kg_per_m - 2.198).abs() < 0.05);
+        // Q=25 m3/h CW -> v ≈ 3.16 m/s (exceeds 2.5 m/s)
+        let h_hi = calc_pipe_hydraulics(52.9, 25.0, FluidService::Cw);
+        assert!(h_hi.over_velocity);
     }
 }

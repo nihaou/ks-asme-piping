@@ -17,9 +17,9 @@ use crate::library::{
 };
 use crate::path::{
     add3, allocate_unique_prefix, collect_existing_document_names, create_sketch_on_frame,
-    create_sketch_on_normal, dist3, dot3, norm3, orthonormal_frame, resolve_anchor_frame,
-    resolve_pipe_targets, resolve_straight_segments, scale3, sub3, unique_root_prefix, PathAnchor,
-    PipePickTarget,
+    create_sketch_on_normal, cross3, dist3, dot3, hide_browser_items, norm3, orthonormal_frame,
+    resolve_anchor_frame, resolve_pipe_targets, resolve_straight_segments, scale3, sub3,
+    unique_root_prefix, PathAnchor, PipePickTarget,
 };
 use crate::specs::{
     detect_dn_from_diameter, find_angle, find_channel, find_fitting, find_flange, find_hbeam,
@@ -609,6 +609,530 @@ pub fn build_forged_tee_solid(
     Ok(actual)
 }
 
+/// KS B 1522 / ASME B16.9 규격 편심 레듀서(Eccentric Reducer: BOP 바닥평탄 / TOP 상단평탄)를
+/// SolidCraft v0.71.0 중공 `solid.loft` + 입출구 직관 용접 스터브로 정밀 모델링하고
+/// `(body_name, outlet_center)`를 반환합니다 (기준 평면 0개).
+#[allow(clippy::too_many_arguments)]
+pub fn build_eccentric_reducer_solid(
+    origin: [f64; 3],
+    axis_raw: [f64; 3],
+    flat_dir_raw: [f64; 3],
+    od1: f64,
+    id1: f64,
+    od2: f64,
+    id2: f64,
+    h_total: f64,
+    body_name: &str,
+) -> Result<(String, [f64; 3]), PluginError> {
+    let axis = norm3(axis_raw).unwrap_or([0.0, 0.0, 1.0]);
+    let f_ortho = sub3(flat_dir_raw, scale3(axis, dot3(flat_dir_raw, axis)));
+    let u_dir = norm3(f_ortho).unwrap_or_else(|| orthonormal_frame(axis, 0.0).0);
+    // cross(u_dir, v_dir) == +axis (오른손 스케치 프레임)
+    let v_dir = norm3(cross3(axis, u_dir)).unwrap_or([0.0, 1.0, 0.0]);
+
+    let h_tot = h_total.max(20.0);
+    let t_end = (h_tot * 0.15).clamp(5.0, 25.0);
+    let h_cone = (h_tot - 2.0 * t_end).max(5.0);
+    // flat_dir 쪽 외벽이 입구(od1)와 출구(od2)에서 동일 평면에 정렬되는 편심량
+    let ecc = (od1 - od2) * 0.5;
+    let hollow = id1 > 0.5 && id2 > 0.5 && id1 < od1 - 0.4 && id2 < od2 - 0.4;
+
+    // 1) 중앙 편심 테이퍼 외경 로프트 (SolidCraft v0.71.0 solid.loft — 기준 평면 0개)
+    let in_loft_orig = add3(origin, scale3(axis, t_end));
+    let out_loft_orig = add3(origin, scale3(axis, t_end + h_cone));
+    let in_sk = format!("{body_name} EccInSk");
+    let out_sk = format!("{body_name} EccOutSk");
+
+    create_sketch_on_frame(in_loft_orig, u_dir, v_dir, &in_sk)?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od1 * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+
+    create_sketch_on_frame(out_loft_orig, u_dir, v_dir, &out_sk)?;
+    run_cmd("sketch.circle.center", json!({ "center": [ecc, 0.0], "radius": od2 * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+
+    let loft_out = run_cmd(
+        "solid.loft",
+        json!({
+            "sections": [
+                { "sketch": in_sk },
+                { "sketch": out_sk }
+            ],
+            "operation": "new",
+            "body_name": body_name,
+            "name": format!("{body_name} EccLoft")
+        }),
+    )?;
+    let actual = loft_out
+        .get("created_bodies")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(body_name)
+        .to_string();
+
+    // 2) 입구 직관 용접 스터브 ([0 .. t_end] 로프트 단면에 정확히 평면 밀착 결합)
+    let in_stub_sk = format!("{body_name} InStubSk");
+    create_sketch_on_frame(origin, u_dir, v_dir, &in_stub_sk)?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od1 * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": t_end,
+            "operation": "join",
+            "targets": [actual],
+            "name": format!("{body_name} Inlet")
+        }),
+    )?;
+
+    // 3) 출구 직관 용접 스터브 ([t_end + h_cone .. h_tot], 중심 ecc 이동)
+    let out_stub_sk = format!("{body_name} OutStubSk");
+    create_sketch_on_frame(out_loft_orig, u_dir, v_dir, &out_stub_sk)?;
+    run_cmd("sketch.circle.center", json!({ "center": [ecc, 0.0], "radius": od2 * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": t_end,
+            "operation": "join",
+            "targets": [actual],
+            "name": format!("{body_name} Outlet")
+        }),
+    )?;
+
+    let mut hide_sketches = vec![in_sk, out_sk, in_stub_sk, out_stub_sk];
+
+    // 4) 내경 편심 유로 완전 관통 (로프트 테이퍼 내경 + 입출구 직관 내경 절삭)
+    if hollow {
+        let bi_sk = format!("{body_name} BoreInSk");
+        let bo_sk = format!("{body_name} BoreOutSk");
+        create_sketch_on_frame(in_loft_orig, u_dir, v_dir, &bi_sk)?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id1 * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+
+        create_sketch_on_frame(out_loft_orig, u_dir, v_dir, &bo_sk)?;
+        run_cmd("sketch.circle.center", json!({ "center": [ecc, 0.0], "radius": id2 * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+
+        run_cmd(
+            "solid.loft",
+            json!({
+                "sections": [
+                    { "sketch": bi_sk },
+                    { "sketch": bo_sk }
+                ],
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} BoreLoft")
+            }),
+        )?;
+
+        let in_b_sk = format!("{body_name} InBoreSk");
+        create_sketch_on_frame(add3(origin, scale3(axis, -1.0)), u_dir, v_dir, &in_b_sk)?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id1 * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": t_end + 1.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} InletBore")
+            }),
+        )?;
+
+        let out_b_sk = format!("{body_name} OutBoreSk");
+        create_sketch_on_frame(out_loft_orig, u_dir, v_dir, &out_b_sk)?;
+        run_cmd("sketch.circle.center", json!({ "center": [ecc, 0.0], "radius": id2 * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": t_end + 1.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} OutletBore")
+            }),
+        )?;
+
+        hide_sketches.push(bi_sk);
+        hide_sketches.push(bo_sk);
+        hide_sketches.push(in_b_sk);
+        hide_sketches.push(out_b_sk);
+    }
+
+    let sk_refs: Vec<&str> = hide_sketches.iter().map(|s| s.as_str()).collect();
+    hide_browser_items(&sk_refs);
+
+    let outlet_center = add3(add3(origin, scale3(axis, h_tot)), scale3(u_dir, ecc));
+    Ok((actual, outlet_center))
+}
+
+/// KS B 1522 / ASME B16.9 규격 4방 크로스(4-Way Cross) 단조 피팅 솔리드를
+/// 기준 평면 없이 인라인 스케치로 모델링합니다.
+#[allow(clippy::too_many_arguments)]
+pub fn build_forged_cross_solid(
+    center: [f64; 3],
+    run_dir_raw: [f64; 3],
+    branch_dir_raw: [f64; 3],
+    main_od: f64,
+    main_id: f64,
+    main_wt: f64,
+    branch_od: f64,
+    branch_id: f64,
+    branch_wt: f64,
+    c_run: f64,
+    m_branch: f64,
+    body_name: &str,
+) -> Result<String, PluginError> {
+    let run_dir = norm3(run_dir_raw).unwrap_or([0.0, 0.0, 1.0]);
+    let b_ortho = sub3(branch_dir_raw, scale3(run_dir, dot3(branch_dir_raw, run_dir)));
+    let branch_dir = norm3(b_ortho).unwrap_or_else(|| orthonormal_frame(run_dir, 0.0).0);
+    let neg_run = scale3(run_dir, -1.0);
+    let neg_branch = scale3(branch_dir, -1.0);
+    let is_equal = (main_od - branch_od).abs() < 0.5;
+
+    // 1) 본관 직선(-c_run .. +c_run) + 양측 교차 지관(-m_branch .. +m_branch)
+    let run_start = add3(center, scale3(run_dir, -c_run));
+    create_sketch_on_normal(run_start, run_dir, &format!("{body_name} RunSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": main_od * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    let out = run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": 2.0 * c_run,
+            "operation": "new",
+            "body_name": body_name,
+            "name": format!("{body_name} Run")
+        }),
+    )?;
+    let actual = out
+        .get("created_bodies")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(body_name)
+        .to_string();
+
+    let br_start = add3(center, scale3(branch_dir, -m_branch));
+    create_sketch_on_normal(br_start, branch_dir, &format!("{body_name} CrossBrSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": branch_od * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": 2.0 * m_branch,
+            "operation": "join",
+            "targets": [actual],
+            "name": format!("{body_name} CrossBranch")
+        }),
+    )?;
+
+    // 2) 단조 보강 칼라 + 4방향 테이퍼 용접 어깨
+    if c_run >= 16.0 && m_branch >= 16.0 {
+        let run_reinf = (main_wt * 0.70).clamp(2.4, 7.0).min(main_od * 0.10);
+        let run_body_od = main_od + run_reinf;
+        let br_reinf = (branch_wt * 0.70).clamp(2.2, 6.5).min(branch_od * 0.10);
+        let br_body_od = if is_equal {
+            run_body_od
+        } else {
+            (branch_od + br_reinf).min(run_body_od - 0.2).max(branch_od + 1.0)
+        };
+
+        let run_stub = (c_run * 0.16).clamp(3.0, 18.0);
+        let run_taper = (c_run * 0.14).clamp(3.0, 14.0);
+        let run_half = (c_run - run_stub - run_taper)
+            .max(br_body_od * 0.52)
+            .min(c_run - 4.0);
+        let run_t_len = c_run - run_half - run_stub;
+        if run_half > 2.0 && run_t_len >= 1.5 {
+            create_sketch_on_normal(add3(center, scale3(run_dir, -run_half)), run_dir, &format!("{body_name} RunColSk"))?;
+            run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": run_body_od * 0.5 }))?;
+            run_cmd("sketch.finish", json!({}))?;
+            run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": 2.0 * run_half,
+                    "operation": "join",
+                    "targets": [actual],
+                    "name": format!("{body_name} RunCollar")
+                }),
+            )?;
+            let deg = (((main_od - run_body_od) * 0.5) / run_t_len).atan().to_degrees();
+            for (tag, orig, dir) in [
+                ("RunShP", add3(center, scale3(run_dir, run_half)), run_dir),
+                ("RunShN", add3(center, scale3(run_dir, -run_half)), neg_run),
+            ] {
+                create_sketch_on_normal(orig, dir, &format!("{body_name} {tag}Sk"))?;
+                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": run_body_od * 0.5 }))?;
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": run_t_len,
+                        "taper": format!("{deg:.4} deg"),
+                        "operation": "join",
+                        "targets": [actual],
+                        "name": format!("{body_name} {tag}")
+                    }),
+                )?;
+            }
+        }
+
+        let br_stub = (m_branch * 0.16).clamp(3.0, 18.0);
+        let br_taper = (m_branch * 0.14).clamp(3.0, 14.0);
+        let br_half = (m_branch - br_stub - br_taper)
+            .max(main_od * 0.52)
+            .min(m_branch - 4.0);
+        let br_t_len = m_branch - br_half - br_stub;
+        if br_half > 2.0 && br_t_len >= 1.5 {
+            create_sketch_on_normal(add3(center, scale3(branch_dir, -br_half)), branch_dir, &format!("{body_name} BrColSk"))?;
+            run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": br_body_od * 0.5 }))?;
+            run_cmd("sketch.finish", json!({}))?;
+            run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": 2.0 * br_half,
+                    "operation": "join",
+                    "targets": [actual],
+                    "name": format!("{body_name} BrCollar")
+                }),
+            )?;
+            let deg = (((branch_od - br_body_od) * 0.5) / br_t_len).atan().to_degrees();
+            for (tag, orig, dir) in [
+                ("BrShP", add3(center, scale3(branch_dir, br_half)), branch_dir),
+                ("BrShN", add3(center, scale3(branch_dir, -br_half)), neg_branch),
+            ] {
+                create_sketch_on_normal(orig, dir, &format!("{body_name} {tag}Sk"))?;
+                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": br_body_od * 0.5 }))?;
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": br_t_len,
+                        "taper": format!("{deg:.4} deg"),
+                        "operation": "join",
+                        "targets": [actual],
+                        "name": format!("{body_name} {tag}")
+                    }),
+                )?;
+            }
+        }
+    }
+
+    // 3) 본관 & 양방향 지관 내경 완전 관통
+    if main_id > 0.5 {
+        create_sketch_on_normal(add3(center, scale3(run_dir, -(c_run + 2.0))), run_dir, &format!("{body_name} RunBoreSk"))?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": main_id * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": 2.0 * c_run + 4.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} RunBore")
+            }),
+        )?;
+    }
+    if branch_id > 0.5 {
+        create_sketch_on_normal(add3(center, scale3(branch_dir, -(m_branch + 2.0))), branch_dir, &format!("{body_name} BrBoreSk"))?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": branch_id * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": 2.0 * m_branch + 4.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} BranchBore")
+            }),
+        )?;
+    }
+    Ok(actual)
+}
+
+/// 45° Y형 라테럴 티(45° Lateral Wye, MSS SP-97 / ASME B16.9 비율) 단조 솔리드를
+/// 기준 평면 없이 인라인 스케치로 생성하고 `(body_name, wye_dir, wye_exit)`를 반환합니다.
+#[allow(clippy::too_many_arguments)]
+pub fn build_forged_wye45_solid(
+    center: [f64; 3],
+    run_dir_raw: [f64; 3],
+    branch_dir_raw: [f64; 3],
+    main_od: f64,
+    main_id: f64,
+    main_wt: f64,
+    branch_od: f64,
+    branch_id: f64,
+    branch_wt: f64,
+    c_lat: f64,
+    m_wye: f64,
+    body_name: &str,
+) -> Result<(String, [f64; 3], [f64; 3]), PluginError> {
+    let run_dir = norm3(run_dir_raw).unwrap_or([0.0, 0.0, 1.0]);
+    let b_ortho = sub3(branch_dir_raw, scale3(run_dir, dot3(branch_dir_raw, run_dir)));
+    let branch_dir = norm3(b_ortho).unwrap_or_else(|| orthonormal_frame(run_dir, 0.0).0);
+    let s45 = std::f64::consts::FRAC_1_SQRT_2;
+    let wye_dir = norm3(add3(scale3(run_dir, s45), scale3(branch_dir, s45))).unwrap_or(branch_dir);
+    let neg_run = scale3(run_dir, -1.0);
+    let is_equal = (main_od - branch_od).abs() < 0.5;
+
+    // 1) 본관 직선(-c_lat .. +c_lat) + 45° 경사 분기관(center .. m_wye)
+    create_sketch_on_normal(add3(center, scale3(run_dir, -c_lat)), run_dir, &format!("{body_name} RunSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": main_od * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    let out = run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": 2.0 * c_lat,
+            "operation": "new",
+            "body_name": body_name,
+            "name": format!("{body_name} Run")
+        }),
+    )?;
+    let actual = out
+        .get("created_bodies")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or(body_name)
+        .to_string();
+
+    create_sketch_on_normal(center, wye_dir, &format!("{body_name} WyeBrSk"))?;
+    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": branch_od * 0.5 }))?;
+    run_cmd("sketch.finish", json!({}))?;
+    run_cmd(
+        "solid.extrude",
+        json!({
+            "distance": m_wye,
+            "operation": "join",
+            "targets": [actual],
+            "name": format!("{body_name} WyeBranch")
+        }),
+    )?;
+
+    // 2) 단조 보강 칼라 + 테이퍼 용접 어깨
+    if c_lat >= 20.0 && m_wye >= 25.0 {
+        let run_reinf = (main_wt * 0.68).clamp(2.2, 6.5).min(main_od * 0.10);
+        let run_body_od = main_od + run_reinf;
+        let br_reinf = (branch_wt * 0.68).clamp(2.0, 6.0).min(branch_od * 0.10);
+        let br_body_od = if is_equal {
+            run_body_od
+        } else {
+            (branch_od + br_reinf).min(run_body_od - 0.2).max(branch_od + 1.0)
+        };
+
+        let run_stub = (c_lat * 0.16).clamp(4.0, 20.0);
+        let run_taper = (c_lat * 0.12).clamp(3.0, 14.0);
+        let run_half = (c_lat - run_stub - run_taper)
+            .max(br_body_od * 0.65)
+            .min(c_lat - 5.0);
+        let run_t_len = c_lat - run_half - run_stub;
+        if run_half > 2.0 && run_t_len >= 1.5 {
+            create_sketch_on_normal(add3(center, scale3(run_dir, -run_half)), run_dir, &format!("{body_name} RunColSk"))?;
+            run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": run_body_od * 0.5 }))?;
+            run_cmd("sketch.finish", json!({}))?;
+            run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": 2.0 * run_half,
+                    "operation": "join",
+                    "targets": [actual],
+                    "name": format!("{body_name} RunCollar")
+                }),
+            )?;
+            let deg = (((main_od - run_body_od) * 0.5) / run_t_len).atan().to_degrees();
+            for (tag, orig, dir) in [
+                ("RunShP", add3(center, scale3(run_dir, run_half)), run_dir),
+                ("RunShN", add3(center, scale3(run_dir, -run_half)), neg_run),
+            ] {
+                create_sketch_on_normal(orig, dir, &format!("{body_name} {tag}Sk"))?;
+                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": run_body_od * 0.5 }))?;
+                run_cmd("sketch.finish", json!({}))?;
+                run_cmd(
+                    "solid.extrude",
+                    json!({
+                        "distance": run_t_len,
+                        "taper": format!("{deg:.4} deg"),
+                        "operation": "join",
+                        "targets": [actual],
+                        "name": format!("{body_name} {tag}")
+                    }),
+                )?;
+            }
+        }
+
+        let br_stub = (m_wye * 0.16).clamp(4.0, 20.0);
+        let br_taper = (m_wye * 0.12).clamp(3.0, 14.0);
+        let br_col_len = (m_wye - br_stub - br_taper)
+            .max(main_od * 0.72)
+            .min(m_wye - 5.0);
+        let br_t_len = m_wye - br_col_len - br_stub;
+        if br_col_len > main_od * 0.55 && br_t_len >= 1.5 {
+            create_sketch_on_normal(center, wye_dir, &format!("{body_name} WyeColSk"))?;
+            run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": br_body_od * 0.5 }))?;
+            run_cmd("sketch.finish", json!({}))?;
+            run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": br_col_len,
+                    "operation": "join",
+                    "targets": [actual],
+                    "name": format!("{body_name} WyeCollar")
+                }),
+            )?;
+            let deg = (((branch_od - br_body_od) * 0.5) / br_t_len).atan().to_degrees();
+            create_sketch_on_normal(add3(center, scale3(wye_dir, br_col_len)), wye_dir, &format!("{body_name} WyeShSk"))?;
+            run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": br_body_od * 0.5 }))?;
+            run_cmd("sketch.finish", json!({}))?;
+            run_cmd(
+                "solid.extrude",
+                json!({
+                    "distance": br_t_len,
+                    "taper": format!("{deg:.4} deg"),
+                    "operation": "join",
+                    "targets": [actual],
+                    "name": format!("{body_name} WyeShoulder")
+                }),
+            )?;
+        }
+    }
+
+    // 3) 본관 관통 내경 + 45° 지관 내경 (center에서 출발하므로 원형 단면 전체가 본관 내경 안에 안전 수렴)
+    if main_id > 0.5 {
+        create_sketch_on_normal(add3(center, scale3(run_dir, -(c_lat + 2.0))), run_dir, &format!("{body_name} RunBoreSk"))?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": main_id * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": 2.0 * c_lat + 4.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} RunBore")
+            }),
+        )?;
+    }
+    if branch_id > 0.5 {
+        create_sketch_on_normal(center, wye_dir, &format!("{body_name} WyeBoreSk"))?;
+        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": branch_id * 0.5 }))?;
+        run_cmd("sketch.finish", json!({}))?;
+        run_cmd(
+            "solid.extrude",
+            json!({
+                "distance": m_wye + 2.0,
+                "operation": "cut",
+                "targets": [actual],
+                "name": format!("{body_name} WyeBore")
+            }),
+        )?;
+    }
+
+    let wye_exit = add3(center, scale3(wye_dir, m_wye));
+    Ok((actual, wye_dir, wye_exit))
+}
+
 // ============================================================================
 // 파이프 끝단 이어 붙이기 · 규격 티(T) 분기 (`extend-pipe`: 직관 · 엘보 · 티 · 리듀서 · 캡 · 외벽 분기)
 // ============================================================================
@@ -788,17 +1312,32 @@ pub fn extend_pipe_entry(
             }
 
             if ext_type != "branch_tap" {
-                resolved_ext_type = "tee";
+                let kind_tag = match ext_type {
+                    "cross" => "cross",
+                    "wye45" => "wye45",
+                    _ => "tee",
+                };
+                resolved_ext_type = kind_tag;
                 resolved_dns.push(branch_dn);
 
                 let main_od = main_spec.od;
                 let main_id = main_spec.id();
                 let b_od = branch_spec.od;
                 let b_id = branch_spec.id();
-                let c_run = find_fitting(main_dn)
+                let base_c = find_fitting(main_dn)
                     .map(|f| f.tee_c)
                     .unwrap_or((main_od * 1.05).max(25.0));
-                let m_branch = tee_branch_m(main_dn, branch_dn, main_od);
+                let base_m = tee_branch_m(main_dn, branch_dn, main_od);
+                let c_run = if kind_tag == "wye45" {
+                    (base_c * 1.35).max(main_od * 1.35)
+                } else {
+                    base_c
+                };
+                let m_branch = if kind_tag == "wye45" {
+                    (base_m * 2.25).max(main_od * 2.35)
+                } else {
+                    base_m
+                };
                 last_tee_c = Some(c_run);
                 last_tee_m = Some(m_branch);
 
@@ -808,7 +1347,12 @@ pub fn extend_pipe_entry(
                 } else {
                     format!("DN{main_dn}xDN{branch_dn}")
                 };
-                let base_comp_label = format!("Tee {std_str} {size_tag} SCH{} [{tag}]", main_spec.sch);
+                let prefix_word = match kind_tag {
+                    "cross" => "Cross",
+                    "wye45" => "Wye45",
+                    _ => "Tee",
+                };
+                let base_comp_label = format!("{prefix_word} {std_str} {size_tag} SCH{} [{tag}]", main_spec.sch);
                 let comp_label = allocate_unique_prefix(
                     &base_comp_label,
                     &["PipeCutSk", "PipeSpoolCut"],
@@ -830,8 +1374,8 @@ pub fn extend_pipe_entry(
                         log::log(
                             Level::Info,
                             &tr_r!(
-                                format!("끝단·엘보 간섭 방지를 위해 티(T) 삽입 위치를 {delta:+.1}mm 자동 보정했습니다."),
-                                format!("Clamped Tee insertion position by {delta:+.1}mm to keep clear of pipe ends/elbows.")
+                                format!("끝단·엘보 간섭 방지를 위해 {prefix_word} 삽입 위치를 {delta:+.1}mm 자동 보정했습니다."),
+                                format!("Clamped {prefix_word} insertion position by {delta:+.1}mm to keep clear of pipe ends/elbows.")
                             ),
                         );
                     }
@@ -857,8 +1401,8 @@ pub fn extend_pipe_entry(
                     log::log(
                         Level::Warn,
                         &tr_r!(
-                            format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 티 피팅 전장({:.1}mm)보다 짧아 자동 절단을 건너뜁니다.", 2.0 * c_run),
-                            format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than Tee length ({:.1}mm).", 2.0 * c_run)
+                            format!("선택한 파이프 구간 길이({seg_len:.1}mm)가 {prefix_word} 피팅 전장({:.1}mm)보다 짧아 자동 절단을 건너뜁니다.", 2.0 * c_run),
+                            format!("Skipping auto-cut: pipe segment length ({seg_len:.1}mm) is shorter than {prefix_word} length ({:.1}mm).", 2.0 * c_run)
                         ),
                     );
                 }
@@ -875,15 +1419,27 @@ pub fn extend_pipe_entry(
                 let mut group_occs: Vec<u64> = Vec::new();
 
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
-                let pn = if is_equal {
-                    format!("FIT-TEE-{std_str}-DN{main_dn}-SCH{}", main_spec.sch)
-                } else {
-                    format!("FIT-RTEE-{std_str}-DN{main_dn}xDN{branch_dn}-SCH{}", main_spec.sch)
-                };
-                let desc = if is_equal {
-                    format!("Equal Tee {std_str} DN{main_dn} SCH{} (2C={:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run)
-                } else {
-                    format!("Reducing Tee {std_str} DN{main_dn}xDN{branch_dn} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run)
+                let (pn, desc) = match kind_tag {
+                    "cross" => (
+                        format!("FIT-CRS-{std_str}-{size_tag}-SCH{}", main_spec.sch),
+                        format!("4-Way Cross {std_str} {size_tag} SCH{} (2C={:.0}mm, 2M={:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run, 2.0 * m_branch),
+                    ),
+                    "wye45" => (
+                        format!("FIT-WYE45-{std_str}-{size_tag}-SCH{}", main_spec.sch),
+                        format!("45deg Lateral Wye {std_str} {size_tag} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run),
+                    ),
+                    _ => (
+                        if is_equal {
+                            format!("FIT-TEE-{std_str}-DN{main_dn}-SCH{}", main_spec.sch)
+                        } else {
+                            format!("FIT-RTEE-{std_str}-DN{main_dn}xDN{branch_dn}-SCH{}", main_spec.sch)
+                        },
+                        if is_equal {
+                            format!("Equal Tee {std_str} DN{main_dn} SCH{} (2C={:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run)
+                        } else {
+                            format!("Reducing Tee {std_str} DN{main_dn}xDN{branch_dn} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", main_spec.sch, 2.0 * c_run)
+                        },
+                    ),
                 };
 
                 let comp_occ = lib_ctx.begin_parametric_component_with_bom_opts(
@@ -899,21 +1455,57 @@ pub fn extend_pipe_entry(
                 let comp_id = comp_occ.map(|(cid, _)| cid);
                 let tee_occ = comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
-                let actual_tee = build_forged_tee_solid(
-                    tee_center,
-                    axis_dir,
-                    branch_dir,
-                    main_od,
-                    main_id,
-                    main_spec.wt,
-                    b_od,
-                    b_id,
-                    branch_spec.wt,
-                    c_run,
-                    m_branch,
-                    &comp_label,
-                    None,
-                )?;
+                let (actual_tee, out_branch_dir, mut branch_exit) = match kind_tag {
+                    "cross" => {
+                        let b = build_forged_cross_solid(
+                            tee_center,
+                            axis_dir,
+                            branch_dir,
+                            main_od,
+                            main_id,
+                            main_spec.wt,
+                            b_od,
+                            b_id,
+                            branch_spec.wt,
+                            c_run,
+                            m_branch,
+                            &comp_label,
+                        )?;
+                        (b, branch_dir, add3(tee_center, scale3(branch_dir, m_branch)))
+                    }
+                    "wye45" => build_forged_wye45_solid(
+                        tee_center,
+                        axis_dir,
+                        branch_dir,
+                        main_od,
+                        main_id,
+                        main_spec.wt,
+                        b_od,
+                        b_id,
+                        branch_spec.wt,
+                        c_run,
+                        m_branch,
+                        &comp_label,
+                    )?,
+                    _ => {
+                        let b = build_forged_tee_solid(
+                            tee_center,
+                            axis_dir,
+                            branch_dir,
+                            main_od,
+                            main_id,
+                            main_spec.wt,
+                            b_od,
+                            b_id,
+                            branch_spec.wt,
+                            c_run,
+                            m_branch,
+                            &comp_label,
+                            None,
+                        )?;
+                        (b, branch_dir, add3(tee_center, scale3(branch_dir, m_branch)))
+                    }
+                };
                 lib_ctx.apply_material_to_body(&actual_tee)?;
                 lib_ctx.finish_parametric_component(comp_id);
                 created_bodies.push(actual_tee);
@@ -921,7 +1513,6 @@ pub fn extend_pipe_entry(
                     group_occs.push(oid);
                 }
 
-                let mut branch_exit = add3(tee_center, scale3(branch_dir, m_branch));
                 if tee_branch_len > 1.0 {
                     let br_base = format!("Pipe {std_str} DN{branch_dn} SCH{} L{tee_branch_len:.0} [{tag}Br]", branch_spec.sch);
                     let br_label = allocate_unique_prefix(&br_base, &[], &mut used_names);
@@ -941,7 +1532,7 @@ pub fn extend_pipe_entry(
                     let br_cid = br_co.map(|(cid, _)| cid);
                     let br_occ = br_co.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
-                    create_sketch_on_normal(branch_exit, branch_dir, &format!("{br_label} OutSk"))?;
+                    create_sketch_on_normal(branch_exit, out_branch_dir, &format!("{br_label} OutSk"))?;
                     run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": b_od * 0.5 }))?;
                     run_cmd("sketch.finish", json!({}))?;
                     let br_out = run_cmd(
@@ -961,8 +1552,8 @@ pub fn extend_pipe_entry(
                         .unwrap_or(&br_label)
                         .to_string();
                     if b_id > 0.5 {
-                        let cut_orig = add3(branch_exit, scale3(branch_dir, -1.0));
-                        create_sketch_on_normal(cut_orig, branch_dir, &format!("{br_label} BoreSk"))?;
+                        let cut_orig = add3(branch_exit, scale3(out_branch_dir, -1.0));
+                        create_sketch_on_normal(cut_orig, out_branch_dir, &format!("{br_label} BoreSk"))?;
                         run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": b_id * 0.5 }))?;
                         run_cmd("sketch.finish", json!({}))?;
                         run_cmd(
@@ -981,7 +1572,7 @@ pub fn extend_pipe_entry(
                     if let Some(oid) = br_occ {
                         group_occs.push(oid);
                     }
-                    branch_exit = add3(branch_exit, scale3(branch_dir, tee_branch_len));
+                    branch_exit = add3(branch_exit, scale3(out_branch_dir, tee_branch_len));
                 }
 
                 if add_flange {
@@ -1007,7 +1598,7 @@ pub fn extend_pipe_entry(
                     }
                     let flg_anchor = PathAnchor::OriginNormal {
                         origin: branch_exit,
-                        normal: branch_dir,
+                        normal: out_branch_dir,
                     };
                     let (fb, fl_occ) = attach_flange_on_path_end_placed(
                         std,
@@ -1483,7 +2074,8 @@ pub fn extend_pipe_entry(
                 exit_info = Some((exit_origin, exit_normal, dn, id));
             }
 
-            "tee" => {
+            "tee" | "cross" | "wye45" => {
+                let kind_tag = ext_type;
                 let branch_dn = match p.branch_dn.as_deref() {
                     None | Some("") | Some("same") => dn,
                     Some(_) => parse_dn("branch_dn", &p.branch_dn, &dn.to_string())?,
@@ -1508,10 +2100,20 @@ pub fn extend_pipe_entry(
                 }
                 let b_od = branch_spec.od;
                 let b_id = branch_spec.id();
-                let c_run = find_fitting(dn)
+                let base_c = find_fitting(dn)
                     .map(|f| f.tee_c)
                     .unwrap_or((od * 1.05).max(25.0));
-                let m_branch = tee_branch_m(dn, branch_dn, od);
+                let base_m = tee_branch_m(dn, branch_dn, od);
+                let c_run = if kind_tag == "wye45" {
+                    (base_c * 1.35).max(od * 1.35)
+                } else {
+                    base_c
+                };
+                let m_branch = if kind_tag == "wye45" {
+                    (base_m * 2.25).max(od * 2.35)
+                } else {
+                    base_m
+                };
                 last_tee_c = Some(c_run);
                 last_tee_m = Some(m_branch);
 
@@ -1533,18 +2135,35 @@ pub fn extend_pipe_entry(
                 } else {
                     format!("DN{dn}xDN{branch_dn}")
                 };
-                let base_label = format!("Tee {std_str} {size_tag} SCH{} [{tag}]", pspec.sch);
+                let prefix_word = match kind_tag {
+                    "cross" => "Cross",
+                    "wye45" => "Wye45",
+                    _ => "Tee",
+                };
+                let base_label = format!("{prefix_word} {std_str} {size_tag} SCH{} [{tag}]", pspec.sch);
                 let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
-                let pn = if is_equal {
-                    format!("FIT-TEE-{std_str}-DN{dn}-SCH{}", pspec.sch)
-                } else {
-                    format!("FIT-RTEE-{std_str}-DN{dn}xDN{branch_dn}-SCH{}", pspec.sch)
-                };
-                let desc = if is_equal {
-                    format!("Equal Tee {std_str} DN{dn} SCH{} (2C={:.0}mm, {std_code})", pspec.sch, 2.0 * c_run)
-                } else {
-                    format!("Reducing Tee {std_str} DN{dn}xDN{branch_dn} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", pspec.sch, 2.0 * c_run)
+                let (pn, desc) = match kind_tag {
+                    "cross" => (
+                        format!("FIT-CRS-{std_str}-{size_tag}-SCH{}", pspec.sch),
+                        format!("4-Way Cross {std_str} {size_tag} SCH{} (2C={:.0}mm, 2M={:.0}mm, {std_code})", pspec.sch, 2.0 * c_run, 2.0 * m_branch),
+                    ),
+                    "wye45" => (
+                        format!("FIT-WYE45-{std_str}-{size_tag}-SCH{}", pspec.sch),
+                        format!("45deg Lateral Wye {std_str} {size_tag} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", pspec.sch, 2.0 * c_run),
+                    ),
+                    _ => (
+                        if is_equal {
+                            format!("FIT-TEE-{std_str}-DN{dn}-SCH{}", pspec.sch)
+                        } else {
+                            format!("FIT-RTEE-{std_str}-DN{dn}xDN{branch_dn}-SCH{}", pspec.sch)
+                        },
+                        if is_equal {
+                            format!("Equal Tee {std_str} DN{dn} SCH{} (2C={:.0}mm, {std_code})", pspec.sch, 2.0 * c_run)
+                        } else {
+                            format!("Reducing Tee {std_str} DN{dn}xDN{branch_dn} SCH{} (2C={:.0}mm, M={m_branch:.0}mm, {std_code})", pspec.sch, 2.0 * c_run)
+                        },
+                    ),
                 };
 
                 let comp_occ = lib_ctx.begin_parametric_component_with_bom_opts(
@@ -1560,21 +2179,57 @@ pub fn extend_pipe_entry(
                 let comp_id = comp_occ.map(|(cid, _)| cid);
                 let tee_occ = comp_occ.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
-                let actual_tee = build_forged_tee_solid(
-                    tee_center,
-                    normal,
-                    branch_dir,
-                    od,
-                    id,
-                    wt,
-                    b_od,
-                    b_id,
-                    branch_spec.wt,
-                    c_run,
-                    m_branch,
-                    &comp_label,
-                    None,
-                )?;
+                let (actual_tee, out_branch_dir, mut branch_exit) = match kind_tag {
+                    "cross" => {
+                        let b = build_forged_cross_solid(
+                            tee_center,
+                            normal,
+                            branch_dir,
+                            od,
+                            id,
+                            wt,
+                            b_od,
+                            b_id,
+                            branch_spec.wt,
+                            c_run,
+                            m_branch,
+                            &comp_label,
+                        )?;
+                        (b, branch_dir, add3(tee_center, scale3(branch_dir, m_branch)))
+                    }
+                    "wye45" => build_forged_wye45_solid(
+                        tee_center,
+                        normal,
+                        branch_dir,
+                        od,
+                        id,
+                        wt,
+                        b_od,
+                        b_id,
+                        branch_spec.wt,
+                        c_run,
+                        m_branch,
+                        &comp_label,
+                    )?,
+                    _ => {
+                        let b = build_forged_tee_solid(
+                            tee_center,
+                            normal,
+                            branch_dir,
+                            od,
+                            id,
+                            wt,
+                            b_od,
+                            b_id,
+                            branch_spec.wt,
+                            c_run,
+                            m_branch,
+                            &comp_label,
+                            None,
+                        )?;
+                        (b, branch_dir, add3(tee_center, scale3(branch_dir, m_branch)))
+                    }
+                };
                 lib_ctx.apply_material_to_body(&actual_tee)?;
                 lib_ctx.finish_parametric_component(comp_id);
                 created_bodies.push(actual_tee);
@@ -1582,7 +2237,6 @@ pub fn extend_pipe_entry(
                     group_occs.push(oid);
                 }
 
-                let mut branch_exit = add3(tee_center, scale3(branch_dir, m_branch));
                 if tee_branch_len > 1.0 {
                     let br_base = format!("Pipe {std_str} DN{branch_dn} SCH{} L{tee_branch_len:.0} [{tag}Br]", branch_spec.sch);
                     let br_label = allocate_unique_prefix(&br_base, &[], &mut used_names);
@@ -1602,7 +2256,7 @@ pub fn extend_pipe_entry(
                     let br_cid = br_co.map(|(cid, _)| cid);
                     let br_occ = br_co.and_then(|(_, oid)| if oid > 0 { Some(oid) } else { None });
 
-                    create_sketch_on_normal(branch_exit, branch_dir, &format!("{br_label} OutSk"))?;
+                    create_sketch_on_normal(branch_exit, out_branch_dir, &format!("{br_label} OutSk"))?;
                     run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": b_od * 0.5 }))?;
                     run_cmd("sketch.finish", json!({}))?;
                     let br_out = run_cmd(
@@ -1622,8 +2276,8 @@ pub fn extend_pipe_entry(
                         .unwrap_or(&br_label)
                         .to_string();
                     if b_id > 0.5 {
-                        let cut_orig = add3(branch_exit, scale3(branch_dir, -1.0));
-                        create_sketch_on_normal(cut_orig, branch_dir, &format!("{br_label} BoreSk"))?;
+                        let cut_orig = add3(branch_exit, scale3(out_branch_dir, -1.0));
+                        create_sketch_on_normal(cut_orig, out_branch_dir, &format!("{br_label} BoreSk"))?;
                         run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": b_id * 0.5 }))?;
                         run_cmd("sketch.finish", json!({}))?;
                         run_cmd(
@@ -1642,7 +2296,7 @@ pub fn extend_pipe_entry(
                     if let Some(oid) = br_occ {
                         group_occs.push(oid);
                     }
-                    branch_exit = add3(branch_exit, scale3(branch_dir, tee_branch_len));
+                    branch_exit = add3(branch_exit, scale3(out_branch_dir, tee_branch_len));
                 }
 
                 if add_flange {
@@ -1668,7 +2322,7 @@ pub fn extend_pipe_entry(
                     }
                     let flg_anchor = PathAnchor::OriginNormal {
                         origin: branch_exit,
-                        normal: branch_dir,
+                        normal: out_branch_dir,
                     };
                     let (fb, fl_occ) = attach_flange_on_path_end_placed(
                         std,
@@ -1739,129 +2393,166 @@ pub fn extend_pipe_entry(
                 })?;
                 let max_dn = dn.max(dn2);
                 let h_total = find_fitting(max_dn).map(|f| f.red_h).unwrap_or(76.0).max(20.0);
-                let t_end = (h_total * 0.15).clamp(5.0, 25.0);
-                let h_cone = (h_total - 2.0 * t_end).max(5.0);
                 let od2 = pspec2.od;
                 let id2 = pspec2.id();
-
-                let base_label = format!("Reducer {std_str} DN{dn}xDN{dn2} SCH{} [{tag}]", pspec.sch);
-                let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
-                let pn = format!("RED-{std_str}-DN{dn}xDN{dn2}-SCH{}", pspec.sch);
+                let red_kind = p.reducer_kind.as_deref().unwrap_or("concentric");
                 let std_code = if std == Standard::Asme { "ASME B16.9" } else { "KS B 1522" };
-                let desc = format!("Concentric Reducer {std_str} DN{dn}xDN{dn2} SCH{} ({std_code})", pspec.sch);
-                let comp_id = lib_ctx.begin_parametric_component_with_bom(
-                    &comp_label,
-                    &pn,
-                    &desc,
-                    std_code,
-                    tr_r!("피팅", "Fitting"),
-                    None,
-                    None,
-                )?;
 
-                let cone_orig = add3(origin, scale3(normal, t_end));
-                let out_orig = add3(origin, scale3(normal, t_end + h_cone));
+                if red_kind == "eccentric_bop" || red_kind == "eccentric_top" {
+                    let is_bop = red_kind == "eccentric_bop";
+                    let flat_tag = if is_bop { "BOP" } else { "TOP" };
+                    let (up_dir, _, _) = orthonormal_frame(normal, bend_angle_deg);
+                    let flat_dir = if is_bop { scale3(up_dir, -1.0) } else { up_dir };
+                    let base_label = format!("EccReducer {flat_tag} {std_str} DN{dn}xDN{dn2} SCH{} [{tag}]", pspec.sch);
+                    let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
+                    let pn = format!("ERED-{std_str}-DN{dn}xDN{dn2}-{flat_tag}-SCH{}", pspec.sch);
+                    let desc = format!("Eccentric Reducer ({flat_tag}) {std_str} DN{dn}xDN{dn2} SCH{} ({std_code})", pspec.sch);
+                    let comp_id = lib_ctx.begin_parametric_component_with_bom(
+                        &comp_label,
+                        &pn,
+                        &desc,
+                        std_code,
+                        tr_r!("피팅", "Fitting"),
+                        None,
+                        None,
+                    )?;
+                    let (actual, outlet_center) = build_eccentric_reducer_solid(
+                        origin,
+                        normal,
+                        flat_dir,
+                        od,
+                        id,
+                        od2,
+                        id2,
+                        h_total,
+                        &comp_label,
+                    )?;
+                    lib_ctx.apply_material_to_body(&actual)?;
+                    lib_ctx.finish_parametric_component(comp_id);
+                    created_bodies.push(actual);
+                    exit_info = Some((outlet_center, normal, dn2, id2));
+                } else {
+                    let t_end = (h_total * 0.15).clamp(5.0, 25.0);
+                    let h_cone = (h_total - 2.0 * t_end).max(5.0);
 
-                // 1) 입구 직관부
-                create_sketch_on_normal(origin, normal, &format!("{comp_label} InSk"))?;
-                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od * 0.5 }))?;
-                run_cmd("sketch.finish", json!({}))?;
-                let out = run_cmd(
-                    "solid.extrude",
-                    json!({
-                        "distance": t_end,
-                        "operation": "new",
-                        "body_name": comp_label,
-                        "name": format!("{comp_label} Inlet")
-                    }),
-                )?;
-                let actual = out
-                    .get("created_bodies")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&comp_label)
-                    .to_string();
+                    let base_label = format!("Reducer {std_str} DN{dn}xDN{dn2} SCH{} [{tag}]", pspec.sch);
+                    let comp_label = allocate_unique_prefix(&base_label, &[], &mut used_names);
+                    let pn = format!("RED-{std_str}-DN{dn}xDN{dn2}-SCH{}", pspec.sch);
+                    let desc = format!("Concentric Reducer {std_str} DN{dn}xDN{dn2} SCH{} ({std_code})", pspec.sch);
+                    let comp_id = lib_ctx.begin_parametric_component_with_bom(
+                        &comp_label,
+                        &pn,
+                        &desc,
+                        std_code,
+                        tr_r!("피팅", "Fitting"),
+                        None,
+                        None,
+                    )?;
 
-                // 2) 원뿔 테이퍼부
-                let outer_taper_deg = (((od2 - od) * 0.5) / h_cone).atan().to_degrees();
-                create_sketch_on_normal(cone_orig, normal, &format!("{comp_label} ConeSk"))?;
-                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od * 0.5 }))?;
-                run_cmd("sketch.finish", json!({}))?;
-                run_cmd(
-                    "solid.extrude",
-                    json!({
-                        "distance": h_cone,
-                        "taper": format!("{outer_taper_deg:.4} deg"),
-                        "operation": "join",
-                        "targets": [actual],
-                        "name": format!("{comp_label} Cone")
-                    }),
-                )?;
+                    let cone_orig = add3(origin, scale3(normal, t_end));
+                    let out_orig = add3(origin, scale3(normal, t_end + h_cone));
 
-                // 3) 출구 직관부
-                create_sketch_on_normal(out_orig, normal, &format!("{comp_label} OutSk"))?;
-                run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od2 * 0.5 }))?;
-                run_cmd("sketch.finish", json!({}))?;
-                run_cmd(
-                    "solid.extrude",
-                    json!({
-                        "distance": t_end,
-                        "operation": "join",
-                        "targets": [actual],
-                        "name": format!("{comp_label} Outlet")
-                    }),
-                )?;
+                    // 1) 입구 직관부
+                    create_sketch_on_normal(origin, normal, &format!("{comp_label} InSk"))?;
+                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od * 0.5 }))?;
+                    run_cmd("sketch.finish", json!({}))?;
+                    let out = run_cmd(
+                        "solid.extrude",
+                        json!({
+                            "distance": t_end,
+                            "operation": "new",
+                            "body_name": comp_label,
+                            "name": format!("{comp_label} Inlet")
+                        }),
+                    )?;
+                    let actual = out
+                        .get("created_bodies")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&comp_label)
+                        .to_string();
 
-                // 4) 내경 관통 (입구 + 테이퍼 + 출구)
-                if id > 0.5 && id2 > 0.5 {
-                    let cut_in_orig = add3(origin, scale3(normal, -1.0));
-                    create_sketch_on_normal(cut_in_orig, normal, &format!("{comp_label} BoreInSk"))?;
-                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id * 0.5 }))?;
+                    // 2) 원뿔 테이퍼부
+                    let outer_taper_deg = (((od2 - od) * 0.5) / h_cone).atan().to_degrees();
+                    create_sketch_on_normal(cone_orig, normal, &format!("{comp_label} ConeSk"))?;
+                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od * 0.5 }))?;
                     run_cmd("sketch.finish", json!({}))?;
                     run_cmd(
                         "solid.extrude",
                         json!({
-                            "distance": t_end + 1.5,
-                            "operation": "cut",
+                            "distance": h_cone,
+                            "taper": format!("{outer_taper_deg:.4} deg"),
+                            "operation": "join",
                             "targets": [actual],
-                            "name": format!("{comp_label} BoreIn")
+                            "name": format!("{comp_label} Cone")
                         }),
                     )?;
 
-                    let inner_taper_deg = (((id2 - id) * 0.5) / h_cone).atan().to_degrees();
-                    create_sketch_on_normal(cone_orig, normal, &format!("{comp_label} BoreConeSk"))?;
-                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id * 0.5 }))?;
+                    // 3) 출구 직관부
+                    create_sketch_on_normal(out_orig, normal, &format!("{comp_label} OutSk"))?;
+                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": od2 * 0.5 }))?;
                     run_cmd("sketch.finish", json!({}))?;
                     run_cmd(
                         "solid.extrude",
                         json!({
-                            "distance": h_cone + 0.5,
-                            "taper": format!("{inner_taper_deg:.4} deg"),
-                            "operation": "cut",
+                            "distance": t_end,
+                            "operation": "join",
                             "targets": [actual],
-                            "name": format!("{comp_label} BoreCone")
+                            "name": format!("{comp_label} Outlet")
                         }),
                     )?;
 
-                    create_sketch_on_normal(out_orig, normal, &format!("{comp_label} BoreOutSk"))?;
-                    run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id2 * 0.5 }))?;
-                    run_cmd("sketch.finish", json!({}))?;
-                    run_cmd(
-                        "solid.extrude",
-                        json!({
-                            "distance": t_end + 1.5,
-                            "operation": "cut",
-                            "targets": [actual],
-                            "name": format!("{comp_label} BoreOut")
-                        }),
-                    )?;
+                    // 4) 내경 관통 (입구 + 테이퍼 + 출구)
+                    if id > 0.5 && id2 > 0.5 {
+                        let cut_in_orig = add3(origin, scale3(normal, -1.0));
+                        create_sketch_on_normal(cut_in_orig, normal, &format!("{comp_label} BoreInSk"))?;
+                        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id * 0.5 }))?;
+                        run_cmd("sketch.finish", json!({}))?;
+                        run_cmd(
+                            "solid.extrude",
+                            json!({
+                                "distance": t_end + 1.5,
+                                "operation": "cut",
+                                "targets": [actual],
+                                "name": format!("{comp_label} BoreIn")
+                            }),
+                        )?;
+
+                        let inner_taper_deg = (((id2 - id) * 0.5) / h_cone).atan().to_degrees();
+                        create_sketch_on_normal(cone_orig, normal, &format!("{comp_label} BoreConeSk"))?;
+                        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id * 0.5 }))?;
+                        run_cmd("sketch.finish", json!({}))?;
+                        run_cmd(
+                            "solid.extrude",
+                            json!({
+                                "distance": h_cone + 0.5,
+                                "taper": format!("{inner_taper_deg:.4} deg"),
+                                "operation": "cut",
+                                "targets": [actual],
+                                "name": format!("{comp_label} BoreCone")
+                            }),
+                        )?;
+
+                        create_sketch_on_normal(out_orig, normal, &format!("{comp_label} BoreOutSk"))?;
+                        run_cmd("sketch.circle.center", json!({ "center": [0.0, 0.0], "radius": id2 * 0.5 }))?;
+                        run_cmd("sketch.finish", json!({}))?;
+                        run_cmd(
+                            "solid.extrude",
+                            json!({
+                                "distance": t_end + 1.5,
+                                "operation": "cut",
+                                "targets": [actual],
+                                "name": format!("{comp_label} BoreOut")
+                            }),
+                        )?;
+                    }
+
+                    lib_ctx.apply_material_to_body(&actual)?;
+                    lib_ctx.finish_parametric_component(comp_id);
+                    created_bodies.push(actual);
+                    exit_info = Some((add3(origin, scale3(normal, h_total)), normal, dn2, id2));
                 }
-
-                lib_ctx.apply_material_to_body(&actual)?;
-                lib_ctx.finish_parametric_component(comp_id);
-                created_bodies.push(actual);
-                exit_info = Some((add3(origin, scale3(normal, h_total)), normal, dn2, id2));
             }
 
             "cap" => {

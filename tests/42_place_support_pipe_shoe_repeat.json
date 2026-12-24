@@ -1,0 +1,37 @@
+{
+  "entry": "place-support",
+  "description": "Place insulated Pipe Shoe (H=100mm, 25mm insulation clearance) on ExistingPipe with cylindrical drag+spin joint",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "support_type": "pipe_shoe",
+    "auto_detect_dn": true,
+    "insulation_thickness": 25.0,
+    "shoe_height": 100.0,
+    "repeat_spacing_mm": 0.0,
+    "bend_angle_deg": 0.0,
+    "joint_mode": "auto",
+    "standard": "ks",
+    "dn": "100",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "place-support",
+        "support_type": "pipe_shoe",
+        "supports_created": 1,
+        "detected_dns": [50],
+        "joints_created": 1,
+        "recommended_max_span_m": 3.0
+      }
+    },
+    "model": {
+      "body_count": 2
+    },
+    "tolerance": 0.001
+  }
+}

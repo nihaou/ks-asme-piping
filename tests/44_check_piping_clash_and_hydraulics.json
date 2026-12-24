@@ -1,0 +1,31 @@
+{
+  "entry": "check-piping",
+  "description": "Run SolidCraft 0.71.0 clash, clearance, operating mass, and Darcy-Weisbach hydraulic audit on ExistingPipe",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "standard": "ks",
+    "dn": "50",
+    "schedule_ks": "SPP",
+    "fluid_service": "cw",
+    "flow_rate_m3h": 15.0,
+    "min_clearance_mm": 25.0,
+    "highlight_clashes": true
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "check-piping",
+        "clash_count": 0,
+        "pipe_count": 1,
+        "recommended_max_span_m": 3.0,
+        "hydraulics": {
+          "dn": 50,
+          "fluid_service": "CW",
+          "over_velocity": false
+        }
+      }
+    },
+    "tolerance": 0.001
+  }
+}

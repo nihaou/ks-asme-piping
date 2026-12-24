@@ -37,17 +37,24 @@ pub fn describe_declarations() -> Declarations {
             widget: Widget::Group(vec![1, 2, 3, 4]),
         },
         Node {
-            widget: Widget::Toolbar(vec![ButtonSpec {
-                label: tr_panel!("BOM 새로고침", "Refresh BOM").to_string(),
-                icon: None,
-                entry: "refresh-bom".to_string(),
-            }]),
+            widget: Widget::Toolbar(vec![
+                ButtonSpec {
+                    label: tr_panel!("BOM 새로고침", "Refresh BOM").to_string(),
+                    icon: None,
+                    entry: "refresh-bom".to_string(),
+                },
+                ButtonSpec {
+                    label: tr_panel!("간섭·유량 검증", "Audit Clash & Flow").to_string(),
+                    icon: None,
+                    entry: "check-piping".to_string(),
+                },
+            ]),
         },
         Node {
             widget: Widget::Text(
                 tr_panel!(
-                    "활성 도면의 배관 · 피팅 · 플랜지 · 밸브 · 형강 실시간 물량(BOM) 요약",
-                    "Live piping, fittings, flanges, valves & steel BOM summary"
+                    "활성 도면의 배관 · 피팅 · 플랜지 · 밸브 · 서포트 · 보온재 · 형강 실시간 BOM",
+                    "Live piping, fittings, flanges, valves, supports, insulation & steel BOM"
                 )
                 .to_string(),
             ),
@@ -87,6 +94,13 @@ pub fn describe_declarations() -> Declarations {
                     Field {
                         key: "library_status".to_string(),
                         label: tr_panel!("라이브러리 상태", "Library Status").to_string(),
+                        kind: FieldKind::Text,
+                        choices: Vec::new(),
+                        on_change: None,
+                    },
+                    Field {
+                        key: "audit_status".to_string(),
+                        label: tr_panel!("간섭·유량 검증", "Piping Audit").to_string(),
                         kind: FieldKind::Text,
                         choices: Vec::new(),
                         on_change: None,
@@ -161,6 +175,8 @@ pub enum PartKind {
     Flange,
     Gasket,
     Valve,
+    Support,
+    Insulation,
     Steel,
     Other,
 }
@@ -173,6 +189,8 @@ impl PartKind {
             Self::Flange => tr_panel!("플랜지", "Flange"),
             Self::Gasket => tr_panel!("가스켓", "Gasket"),
             Self::Valve => tr_panel!("밸브", "Valve"),
+            Self::Support => tr_panel!("서포트", "Support"),
+            Self::Insulation => tr_panel!("보온재", "Insulation"),
             Self::Steel => tr_panel!("형강", "Steel"),
             Self::Other => tr_panel!("기타", "Part"),
         }
@@ -181,7 +199,19 @@ impl PartKind {
 
 pub fn classify_body_name(name: &str) -> PartKind {
     let low = name.to_ascii_lowercase();
-    if low.starts_with("h-")
+    if low.contains("insulation") {
+        PartKind::Insulation
+    } else if low.contains("u-bolt")
+        || low.contains("ubolt")
+        || low.contains("pipe shoe")
+        || low.contains("pipeshoe")
+        || low.contains("clamp hanger")
+        || low.contains("clamphanger")
+        || low.contains("trunnion")
+        || low.contains("support")
+    {
+        PartKind::Support
+    } else if low.starts_with("h-")
         || low.starts_with("c-")
         || low.starts_with("l-")
         || low.starts_with("ipe")
@@ -211,6 +241,8 @@ pub fn classify_body_name(name: &str) -> PartKind {
         || low.contains("reducer")
         || low.contains("cap")
         || low.contains("branchtap")
+        || low.contains("wye")
+        || low.contains("cross")
         || low == "tee"
         || low.starts_with("tee ")
         || low.contains(" tee")
@@ -415,6 +447,20 @@ pub fn collect_and_update_bom_with_status(
         "정상 (모델링 실행 시 piping-lib 버전 자동 점검)",
         "Ready (piping-lib version auto-checked on part placement)"
     ));
+    let audit_text = crate::library::load_design_storage()
+        .and_then(|doc| {
+            doc.get("last_audit")
+                .and_then(|a| a.get("summary"))
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| {
+            tr_panel!(
+                "미실행 (상단 [간섭·유량 검증] 클릭)",
+                "Not run yet (click [Audit Clash & Flow])"
+            )
+            .to_string()
+        });
 
     let mut datums = vec![
         Datum {
@@ -436,6 +482,10 @@ pub fn collect_and_update_bom_with_status(
         Datum {
             path: "/summary/library_status".to_string(),
             value: UiValue::Text(status_text.to_string()),
+        },
+        Datum {
+            path: "/summary/audit_status".to_string(),
+            value: UiValue::Text(audit_text),
         },
     ];
 
@@ -536,6 +586,14 @@ pub fn handle_ui_event(event: UiEvent) -> Result<(), PluginError> {
     {
         let _ = collect_and_update_bom(false)?;
     } else if event.panel == BOM_PANEL_ID
+        && event.event == EventKind::Press
+        && event.path == "check-piping"
+    {
+        if let Ok(def_p) = serde_json::from_str::<crate::UnifiedParams>("{}") {
+            let _ = crate::support::check_piping_entry(&def_p, false);
+        }
+        let _ = collect_and_update_bom(false)?;
+    } else if event.panel == BOM_PANEL_ID
         && event.event == EventKind::Select
         && event.path == "/bom"
     {
@@ -556,6 +614,12 @@ mod tests {
         assert_eq!(classify_body_name("Elbow90 LR KS DN50"), PartKind::Fitting);
         assert_eq!(classify_body_name("Reducer KS DN80xDN50"), PartKind::Fitting);
         assert_eq!(classify_body_name("BranchTap KS DN50xDN25 SCHSPP L250 [Ext1]"), PartKind::Fitting);
+        assert_eq!(classify_body_name("EccReducer BOP KS DN50xDN40 SCHSPP [Ext1]"), PartKind::Fitting);
+        assert_eq!(classify_body_name("Wye45 KS DN50 SCHSPP [Ext1]"), PartKind::Fitting);
+        assert_eq!(classify_body_name("Cross KS DN50 SCHSPP [Ext1]"), PartKind::Fitting);
+        assert_eq!(classify_body_name("U-Bolt KS DN50 [Sup1]"), PartKind::Support);
+        assert_eq!(classify_body_name("Pipe Shoe KS DN50 H100 [Sup1]"), PartKind::Support);
+        assert_eq!(classify_body_name("Insulation KS DN50 t40mm [Edge GuideBox]"), PartKind::Insulation);
         assert_eq!(classify_body_name("Valve GATE KS 10K DN50"), PartKind::Valve);
         assert_eq!(classify_body_name("H-200x200x8x12 L1000"), PartKind::Steel);
         assert_eq!(classify_body_name("Steel_hbeam"), PartKind::Steel);

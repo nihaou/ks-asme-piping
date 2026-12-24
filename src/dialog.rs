@@ -15,10 +15,11 @@ use crate::path::{
     dist3, dot3, orthonormal_frame, resolve_pipe_targets, sub3, PipePickTarget, ResolvedPath,
 };
 use crate::specs::{
-    detect_dn_from_diameter, find_fitting, find_flange, find_pipe_default, find_valve,
-    tee_branch_m, Standard,
+    asme_b31_1_support_span_m, calc_pipe_hydraulics, detect_dn_from_diameter, find_fitting,
+    find_flange, find_pipe, find_pipe_default, find_valve, tee_branch_m, FluidService, Standard,
 };
-use crate::{parse_dn, parse_standard, run_cmd, UnifiedParams};
+use crate::support::compute_support_positions;
+use crate::{parse_dn, parse_standard, resolve_schedule, run_cmd, UnifiedParams};
 
 macro_rules! tr_dlg {
     ($ko:expr, $en:expr) => {{
@@ -964,6 +965,41 @@ fn build_route_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
         patches.insert("custom_elbow_radius".into(), json!({ "hint": hint }));
     }
 
+    let ins_t = p.insulation_thickness.unwrap_or(0.0).max(0.0);
+    if ins_t >= 1.0 {
+        let ins_od = od + 2.0 * ins_t;
+        patches.insert(
+            "insulation_thickness".into(),
+            json!({
+                "hint": tr_dlg!(
+                    format!("★ 반투명 보온재 피복 외경: Ø{ins_od:.1}mm (배관 Ø{od:.1}mm + 2×{ins_t:.0}mm, 0.2mm 간극 적용)"),
+                    format!("★ Translucent insulation OD: Ø{ins_od:.1}mm (Pipe Ø{od:.1}mm + 2×{ins_t:.0}mm, 0.2mm clearance)")
+                )
+            }),
+        );
+    }
+
+    if let Some(fl) = FluidService::from_opt(p.fluid_service.as_deref()) {
+        let span_m = asme_b31_1_support_span_m(dn);
+        patches.insert(
+            "fluid_service".into(),
+            json!({
+                "hint": tr_dlg!(
+                    format!(
+                        "KS A 0503 식별색 {} · 권장 최대유속 {:.1}m/s · DN{dn} ASME B31.1 권장 지지간격 {span_m:.1}m",
+                        fl.color_hex(),
+                        fl.max_velocity_m_s()
+                    ),
+                    format!(
+                        "ASME A13.1 color {} · Max rec vel {:.1}m/s · DN{dn} ASME B31.1 max support span {span_m:.1}m",
+                        fl.color_hex(),
+                        fl.max_velocity_m_s()
+                    )
+                )
+            }),
+        );
+    }
+
     patches
 }
 
@@ -1066,24 +1102,50 @@ fn build_extend_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
                 .map(|s| s.od)
                 .unwrap_or(detected_diameter_mm);
             let seg_len = dist3(seg_start, seg_end);
-            let c_run = find_fitting(main_dn)
+            let base_c = find_fitting(main_dn)
                 .map(|f| f.tee_c)
                 .unwrap_or((main_od * 1.05).max(25.0));
-            let m_br = tee_branch_m(main_dn, branch_dn, main_od);
-            let is_tee = ext_type != "branch_tap";
-            let mut sel_hint = if is_tee {
+            let base_m = tee_branch_m(main_dn, branch_dn, main_od);
+            let is_wye = ext_type == "wye45";
+            let is_cross = ext_type == "cross";
+            let is_fitting = ext_type != "branch_tap";
+            let c_run = if is_wye {
+                (base_c * 1.35).max(main_od * 1.35)
+            } else {
+                base_c
+            };
+            let m_br = if is_wye {
+                (base_m * 2.25).max(main_od * 2.35)
+            } else {
+                base_m
+            };
+            let mut sel_hint = if is_fitting {
                 let tag = if branch_dn == main_dn {
                     format!("DN{main_dn}")
                 } else {
                     format!("DN{main_dn}×DN{branch_dn}")
                 };
+                let kind_ko = if is_wye {
+                    "45° Y형 티"
+                } else if is_cross {
+                    "4방 크로스"
+                } else {
+                    "규격 티"
+                };
+                let kind_en = if is_wye {
+                    "45° Lateral Wye"
+                } else if is_cross {
+                    "4-Way Cross"
+                } else {
+                    "Std Tee"
+                };
                 tr_dlg!(
                     format!(
-                        "감지: 본관 DN{main_dn} (Ø{detected_diameter_mm:.1}mm, 구간 {seg_len:.0}mm) → 규격 티 {tag} (전장 2C={:.0}mm · 분기 M={m_br:.0}mm)",
+                        "감지: 본관 DN{main_dn} (Ø{detected_diameter_mm:.1}mm, 구간 {seg_len:.0}mm) → {kind_ko} {tag} (전장 2C={:.0}mm · 분기 M={m_br:.0}mm)",
                         2.0 * c_run
                     ),
                     format!(
-                        "Detected: Main DN{main_dn} (Ø{detected_diameter_mm:.1}mm, span {seg_len:.0}mm) → Std Tee {tag} (2C={:.0}mm · M={m_br:.0}mm)",
+                        "Detected: Main DN{main_dn} (Ø{detected_diameter_mm:.1}mm, span {seg_len:.0}mm) → {kind_en} {tag} (2C={:.0}mm · M={m_br:.0}mm)",
                         2.0 * c_run
                     )
                 )
@@ -1093,18 +1155,18 @@ fn build_extend_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
                     format!("Detected: Main DN{main_dn} (Ø{detected_diameter_mm:.1}mm, span {seg_len:.0}mm) → 90° Branch Tap DN{branch_dn}")
                 )
             };
-            if is_tee && p.cut_existing_pipe.unwrap_or(true) && seg_len <= 2.0 * c_run + 6.0 {
+            if is_fitting && p.cut_existing_pipe.unwrap_or(true) && seg_len <= 2.0 * c_run + 6.0 {
                 sel_hint.push_str(&tr_dlg!(
-                    format!(" | ⚠ 구간({seg_len:.0}mm) < 티 전장({:.0}mm) 절단 생략", 2.0 * c_run),
-                    format!(" | ⚠ Span ({seg_len:.0}mm) < Tee 2C ({:.0}mm), cut skipped", 2.0 * c_run)
+                    format!(" | ⚠ 구간({seg_len:.0}mm) < 피팅 전장({:.0}mm) 절단 생략", 2.0 * c_run),
+                    format!(" | ⚠ Span ({seg_len:.0}mm) < Fitting 2C ({:.0}mm), cut skipped", 2.0 * c_run)
                 ));
             }
             patches.insert("path_selection".into(), json!({ "hint": sel_hint }));
             patches.insert(
                 "bend_angle_deg".into(),
-                json!({ "hint": format_branch_direction_hint(axis_dir, angle_deg, is_tee) }),
+                json!({ "hint": format_branch_direction_hint(axis_dir, angle_deg, is_fitting) }),
             );
-            if is_tee {
+            if is_fitting {
                 let eff_j = match req_joint {
                     "none" | "off" => "none",
                     "rigid" | "fixed" => "rigid",
@@ -1168,18 +1230,187 @@ fn build_extend_pipe_patches(p: &UnifiedParams) -> Map<String, Value> {
             );
             patches.insert(
                 "bend_angle_deg".into(),
-                json!({ "hint": format_branch_direction_hint(outward_normal, angle_deg, ext_type == "tee") }),
+                json!({ "hint": format_branch_direction_hint(outward_normal, angle_deg, matches!(ext_type, "tee" | "wye45" | "cross")) }),
             );
-            if ext_type == "tee" {
+            if matches!(ext_type, "tee" | "wye45" | "cross") {
                 patches.insert(
                     "joint_mode".into(),
                     json!({ "hint": format_joint_mode_hint(req_joint, false, true, false) }),
                 );
             }
+            if ext_type == "reducer" {
+                let dn2 = parse_dn("reducer_dn2", &p.reducer_dn2, "40").unwrap_or(40);
+                let od1 = find_pipe_default(std, dn).map(|s| s.od).unwrap_or(dn as f64 + 10.0);
+                let od2 = find_pipe_default(std, dn2).map(|s| s.od).unwrap_or(dn2 as f64 + 10.0);
+                let ecc = ((od1 - od2) * 0.5).abs();
+                let rk = p.reducer_kind.as_deref().unwrap_or("concentric");
+                let r_hint = match rk {
+                    "eccentric_bop" => tr_dlg!(
+                        format!("★ 바닥 평탄(BOP) 편심 레듀서 (편심량 e={ecc:.1}mm) — 파이프 랙 지지선 일치 & 드레인 정체 방지"),
+                        format!("★ Flat-on-Bottom (BOP) eccentric reducer (offset e={ecc:.1}mm) — flush rack elevation & drainable")
+                    ),
+                    "eccentric_top" => tr_dlg!(
+                        format!("★ 상단 평탄(TOP) 편심 레듀서 (편심량 e={ecc:.1}mm) — 펌프 흡입측 에어포켓/캐비테이션 방지"),
+                        format!("★ Flat-on-Top (TOP) eccentric reducer (offset e={ecc:.1}mm) — prevents air pockets at pump suction")
+                    ),
+                    _ => tr_dlg!(
+                        format!("동심 레듀서 (DN{dn} Ø{od1:.1}mm → DN{dn2} Ø{od2:.1}mm) | 편심 선택 시 편심량 e={ecc:.1}mm"),
+                        format!("Concentric reducer (DN{dn} Ø{od1:.1}mm → DN{dn2} Ø{od2:.1}mm) | Eccentric offset e={ecc:.1}mm")
+                    ),
+                };
+                patches.insert("reducer_kind".into(), json!({ "hint": r_hint }));
+            }
         }
         PipePickTarget::Path(_) => {}
     }
 
+    patches
+}
+
+fn build_support_patches(p: &UnifiedParams) -> Map<String, Value> {
+    let mut patches = Map::new();
+    let Some(sel) = p.path_selection.as_ref().filter(|v| !v.is_empty()) else {
+        patches.insert(
+            "path_selection".into(),
+            json!({
+                "hint": tr_dlg!(
+                    "서포트를 설치할 기존 파이프 원통 외벽을 선택하면 관경(DN), ASME B31.1 권장 최대 지지간격, 자동 배열 수량이 실시간 계산됩니다.",
+                    "Pick an existing pipe cylinder to see detected DN, ASME B31.1 max support span, and auto-spaced count live."
+                )
+            }),
+        );
+        return patches;
+    };
+
+    let Ok(targets) = resolve_pipe_targets(&sel[..1], "path_selection") else {
+        return patches;
+    };
+    let Some(PipePickTarget::PipeCylinder {
+        axis_dir,
+        detected_diameter_mm,
+        click_on_axis,
+        seg_start,
+        seg_end,
+        ..
+    }) = targets.into_iter().next()
+    else {
+        return patches;
+    };
+
+    let std = parse_standard(&p.standard).unwrap_or(Standard::Ks);
+    let auto_dn = p.auto_detect_dn.unwrap_or(true);
+    let fallback_dn = parse_dn("dn", &p.dn, "50").unwrap_or(50);
+    let dn = if auto_dn {
+        detect_dn_from_diameter(std, detected_diameter_mm)
+            .map(|(d, _)| d)
+            .unwrap_or(fallback_dn)
+    } else {
+        fallback_dn
+    };
+    let span_m = asme_b31_1_support_span_m(dn);
+    let seg_len = dist3(seg_start, seg_end);
+    let t_click = dot3(sub3(click_on_axis, seg_start), axis_dir);
+    let rep_mm = p.repeat_spacing_mm.unwrap_or(0.0).max(0.0);
+    let ins_t = p.insulation_thickness.unwrap_or(0.0).max(0.0);
+    let main_od = find_pipe_default(std, dn)
+        .map(|s| s.od)
+        .unwrap_or(detected_diameter_mm);
+    let eff_od = main_od + 2.0 * ins_t;
+    let margin = (eff_od * 0.65).clamp(40.0, 180.0);
+    let positions = compute_support_positions(seg_len, t_click, rep_mm, margin);
+    let angle = p.bend_angle_deg.unwrap_or(0.0);
+    let (up_dir, _, _) = orthonormal_frame(axis_dir, angle);
+
+    patches.insert(
+        "path_selection".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!(
+                    "감지: DN{dn} (배관 Ø{main_od:.1}mm, 구간 {seg_len:.0}mm) | ASME B31.1 권장 최대 지지간격: {span_m:.1}m ({:.0}mm)",
+                    span_m * 1000.0
+                ),
+                format!(
+                    "Detected: DN{dn} (Pipe Ø{main_od:.1}mm, span {seg_len:.0}mm) | ASME B31.1 max span: {span_m:.1}m ({:.0}mm)",
+                    span_m * 1000.0
+                )
+            )
+        }),
+    );
+
+    let rep_hint = if rep_mm > 10.0 {
+        let over_span = rep_mm > span_m * 1000.0 + 1.0;
+        let warn = if over_span {
+            tr_dlg!(
+                format!(" | ⚠ ASME B31.1 권장({:.0}mm) 초과", span_m * 1000.0),
+                format!(" | ⚠ Exceeds ASME B31.1 ({:.0}mm)", span_m * 1000.0)
+            )
+        } else {
+            tr_dlg!(" | ✓ ASME B31.1 간격 충족".to_string(), " | ✓ Within ASME B31.1 span".to_string())
+        };
+        tr_dlg!(
+            format!("★ 구간 {seg_len:.0}mm에 총 {}개 자동 등간격 배치{warn}", positions.len()),
+            format!("★ Auto-spacing {} support(s) along {seg_len:.0}mm span{warn}", positions.len())
+        )
+    } else {
+        tr_dlg!(
+            format!("단일 배치 (클릭 위치 {t_click:.0}mm) | 반복 간격 입력 시 전 구간 자동 배열 (권장 ≤ {:.0}mm)", span_m * 1000.0),
+            format!("Single placement (at {t_click:.0}mm) | Enter spacing for auto-array (rec ≤ {:.0}mm)", span_m * 1000.0)
+        )
+    };
+    patches.insert("repeat_spacing_mm".into(), json!({ "hint": rep_hint }));
+    patches.insert(
+        "bend_angle_deg".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!("서포트 상부 기준 방향({angle:.0}°): {}", describe_world_dir(up_dir)),
+                format!("Support top reference ({angle:.0}°): {}", describe_world_dir(up_dir))
+            )
+        }),
+    );
+    patches
+}
+
+fn build_check_piping_patches(p: &UnifiedParams) -> Map<String, Value> {
+    let mut patches = Map::new();
+    let std = parse_standard(&p.standard).unwrap_or(Standard::Ks);
+    let dn = parse_dn("dn", &p.dn, "50").unwrap_or(50);
+    let (_, sch) = resolve_schedule(std, p);
+    let fluid = FluidService::from_opt(p.fluid_service.as_deref()).unwrap_or(FluidService::Cw);
+    let flow = p.flow_rate_m3h.unwrap_or(15.0).max(0.0);
+    let pspec = find_pipe(std, dn, sch).or_else(|| find_pipe_default(std, dn));
+    let id_mm = pspec.map(|s| s.id()).unwrap_or((dn as f64).max(10.0));
+    let hyd = calc_pipe_hydraulics(id_mm, flow, fluid);
+    let span_m = asme_b31_1_support_span_m(dn);
+
+    patches.insert(
+        "dn".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!("DN{dn} SCH {sch} 내경 ID={id_mm:.1}mm | ASME B31.1 권장 최대 지지간격 {span_m:.1}m"),
+                format!("DN{dn} SCH {sch} bore ID={id_mm:.1}mm | ASME B31.1 max support span {span_m:.1}m")
+            )
+        }),
+    );
+    let status = if hyd.over_velocity {
+        tr_dlg!(
+            format!("⚠ 권장 최대 유속({:.1}m/s) 초과 — 관경 확대 검토", hyd.max_rec_velocity_m_s),
+            format!("⚠ Exceeds rec max velocity ({:.1}m/s) — consider upsizing DN", hyd.max_rec_velocity_m_s)
+        )
+    } else {
+        tr_dlg!(
+            format!("✓ 적정 유속 범위 (≤ {:.1}m/s)", hyd.max_rec_velocity_m_s),
+            format!("✓ Within recommended velocity (≤ {:.1}m/s)", hyd.max_rec_velocity_m_s)
+        )
+    };
+    patches.insert(
+        "flow_rate_m3h".into(),
+        json!({
+            "hint": tr_dlg!(
+                format!("예상 유속: {:.2} m/s | 압력손실: {:.1} kPa/100m | {status}", hyd.velocity_m_s, hyd.pressure_drop_kpa_per_100m),
+                format!("Velocity: {:.2} m/s | Head loss: {:.1} kPa/100m | {status}", hyd.velocity_m_s, hyd.pressure_drop_kpa_per_100m)
+            )
+        }),
+    );
     patches
 }
 
@@ -1195,6 +1426,8 @@ pub fn handle_update_fields(entry: &str, values_json: &str) -> Result<String, Pl
         "attach-flange" => build_flange_patches(&p),
         "edit-pipe" => build_edit_pipe_patches(&p),
         "extend-pipe" => build_extend_pipe_patches(&p),
+        "place-support" => build_support_patches(&p),
+        "check-piping" => build_check_piping_patches(&p),
         _ => Map::new(),
     };
     Ok(Value::Object(patches).to_string())

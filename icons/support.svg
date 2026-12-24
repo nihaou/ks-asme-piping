@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Pipe Support &amp; Hanger</title>
+  <path d="M10 48L54 48L54 56L10 56Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22 48L22 36L42 36L42 48Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="32" cy="24" r="13" fill="#8e9faf" stroke="#34465b" stroke-width="2.55"/>
+  <circle cx="32" cy="24" r="7.5" fill="#b9ddf8" stroke="#34465b" stroke-width="2.2"/>
+  <path d="M16 48L16 24C16 15.16 23.16 8 32 8C40.84 8 48 15.16 48 24L48 48" fill="none" stroke="#236ead" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12.5 56L19.5 56L19.5 60L12.5 60Z" fill="#236ead" stroke="#34465b" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M44.5 56L51.5 56L51.5 60L44.5 60Z" fill="#236ead" stroke="#34465b" stroke-width="1.8" stroke-linejoin="round"/>
+</svg>

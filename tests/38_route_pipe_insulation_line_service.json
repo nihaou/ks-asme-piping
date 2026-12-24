@@ -1,0 +1,38 @@
+{
+  "entry": "route-pipe",
+  "description": "Route 3-axis associative GuideBox pipe with 30mm translucent insulation cladding, line number, and KS A 0503 cooling water service",
+  "design": "fixtures/guide_box.sc",
+  "params": {
+    "path_selection": [
+      {"type": "edge", "body": "GuideBox", "index": 2, "point": [400.0, 150.0, 250.0]},
+      {"type": "edge", "body": "GuideBox", "index": 3, "point": [200.0, 300.0, 250.0]}
+    ],
+    "standard": "ks",
+    "dn": "25",
+    "auto_elbow": true,
+    "pipe_elbow_radius": "lr",
+    "insulation_thickness": 30.0,
+    "fluid_service": "cw",
+    "line_number": "1\"-CW-101",
+    "add_end_flange": false,
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "mode": "edge_path",
+        "associative": true,
+        "od_mm": 34.0,
+        "hollowed": true,
+        "insulation_mm": 30.0,
+        "line_number": "1\"-CW-101",
+        "fluid_service": "CW"
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

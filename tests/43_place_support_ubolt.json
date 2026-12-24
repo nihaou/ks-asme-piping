@@ -1,0 +1,36 @@
+{
+  "entry": "place-support",
+  "description": "Place auto-spaced U-Bolt supports (2x at 120mm spacing) with base plate, hex nuts, and cylindrical drag+spin joints on ExistingPipe",
+  "design": "fixtures/existing_pipe.sc",
+  "params": {
+    "path_selection": [
+      {"type": "face", "body": "ExistingPipe", "index": 0, "point": [150.0, 30.25, 0.0]}
+    ],
+    "support_type": "u_bolt",
+    "auto_detect_dn": true,
+    "insulation_thickness": 0.0,
+    "repeat_spacing_mm": 120.0,
+    "bend_angle_deg": 0.0,
+    "joint_mode": "auto",
+    "standard": "ks",
+    "dn": "100",
+    "part_source": "parametric"
+  },
+  "expect": {
+    "reply": {
+      "result": {
+        "status": "ok",
+        "entry": "place-support",
+        "support_type": "u_bolt",
+        "supports_created": 2,
+        "detected_dns": [50],
+        "joints_created": 2,
+        "recommended_max_span_m": 3.0
+      }
+    },
+    "model": {
+      "body_count": 3
+    },
+    "tolerance": 0.001
+  }
+}

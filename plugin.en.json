@@ -1,17 +1,18 @@
 {
  "id": "ks-asme-piping",
  "name": "KS/ASME Piping Routing, Fittings, Valves & Steel",
- "version": "0.8.0",
+ "version": "0.9.0",
  "min_host_version": "0.61.0",
  "updates": {
   "github": "nihaou/ks-asme-piping"
  },
- "description": "KS/ASME piping plugin with 3-axis associative 3D edge routing (custom R), in-place pipe/elbow editing, standard Tee fitting branch insertion, viewport-draggable valves/flanges, steel sections, and live BOM.",
+ "description": "KS/ASME piping plugin: 3-axis routing with insulation & fluid service, in-place route edit, Tee/Wye/Cross/Eccentric Reducers, draggable valves/flanges, pipe supports, clash & hydraulic audit, and live BOM.",
  "capabilities": [
   "commands@0.2",
   "design@0.1",
   "ui@0.1",
-  "dialog@0.1"
+  "dialog@0.1",
+  "storage@0.1"
  ],
  "$defs": {
   "pick_path": {
@@ -626,6 +627,89 @@
     }
    ],
    "default": "same"
+  },
+  "fluid_service_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "none",
+     "title": "None (Default Color)"
+    },
+    {
+     "const": "cw",
+     "title": "Cooling Water (CW · Blue)"
+    },
+    {
+     "const": "stm",
+     "title": "Steam (STM · Red)"
+    },
+    {
+     "const": "air",
+     "title": "Compressed Air (AIR · Sky Blue)"
+    },
+    {
+     "const": "oil",
+     "title": "Oil / Fuel (OIL · Brown)"
+    },
+    {
+     "const": "gas",
+     "title": "Gas (GAS · Yellow)"
+    },
+    {
+     "const": "chm",
+     "title": "Chemical (CHM · Purple)"
+    }
+   ],
+   "default": "none"
+  },
+  "reducer_kind_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "concentric",
+     "title": "Concentric Reducer"
+    },
+    {
+     "const": "eccentric_bop",
+     "title": "Eccentric Reducer - Flat Bottom (BOP)"
+    },
+    {
+     "const": "eccentric_top",
+     "title": "Eccentric Reducer - Flat Top (TOP)"
+    }
+   ],
+   "default": "concentric"
+  },
+  "support_type_opt": {
+   "type": "string",
+   "oneOf": [
+    {
+     "const": "u_bolt",
+     "title": "U-Bolt + Base Plate"
+    },
+    {
+     "const": "pipe_shoe",
+     "title": "Pipe Shoe (Insulated Rack)"
+    },
+    {
+     "const": "clamp_hanger",
+     "title": "Clamp + Hanger Rod"
+    },
+    {
+     "const": "trunnion",
+     "title": "Trunnion Stand Support"
+    }
+   ],
+   "default": "u_bolt"
+  },
+  "pick_pipe_wall": {
+   "type": "array",
+   "x-solidcraft-selection": {
+    "version": 1,
+    "accept": [
+     "face"
+    ]
+   }
   }
  },
  "runtime": {
@@ -698,6 +782,25 @@
         "field": "standard",
         "eq": "asme"
        }
+      },
+      "insulation_thickness": {
+       "type": "number",
+       "title": "Insulation Thickness (mm, 0=none)",
+       "description": "Generates a translucent insulation cladding part when >= 1mm (0.2mm clearance prevents false clashes).",
+       "minimum": 0,
+       "maximum": 300,
+       "default": 0,
+       "unit": "mm"
+      },
+      "fluid_service": {
+       "$ref": "#/$defs/fluid_service_opt",
+       "title": "Fluid Service (ASME A13.1 Color)"
+      },
+      "line_number": {
+       "type": "string",
+       "title": "Line Number",
+       "description": "e.g. 2\"-CW-101 (saved to component BOM properties & design storage)",
+       "default": ""
       },
       "separate_bodies": {
        "type": "boolean",
@@ -2296,12 +2399,22 @@
         },
         {
          "const": "tee",
-         "title": "Standard Tee Fitting (Equal / Reducing Tee)",
+         "title": "Standard Tee Fitting (Equal/Reducing)",
+         "x-solidcraft-icon": "icons/tee.svg"
+        },
+        {
+         "const": "wye45",
+         "title": "45° Lateral Wye Branch",
+         "x-solidcraft-icon": "icons/tee.svg"
+        },
+        {
+         "const": "cross",
+         "title": "4-Way Cross Fitting",
          "x-solidcraft-icon": "icons/tee.svg"
         },
         {
          "const": "reducer",
-         "title": "Concentric Reducer",
+         "title": "Concentric / Eccentric Reducer",
          "x-solidcraft-icon": "icons/reducer.svg"
         },
         {
@@ -2311,7 +2424,7 @@
         },
         {
          "const": "branch_tap",
-         "title": "90° Pipe-Wall Branch Tap (Click Cylinder)",
+         "title": "90° Branch Tap (Pipe Wall)",
          "x-solidcraft-icon": "icons/tee.svg"
         }
        ],
@@ -2346,7 +2459,11 @@
        "unit": "mm",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "tee"
+        "in": [
+         "tee",
+         "wye45",
+         "cross"
+        ]
        }
       },
       "branch_dn": {
@@ -2356,6 +2473,8 @@
         "field": "extend_type",
         "in": [
          "tee",
+         "wye45",
+         "cross",
          "branch_tap"
         ]
        }
@@ -2368,6 +2487,8 @@
         "field": "extend_type",
         "in": [
          "tee",
+         "wye45",
+         "cross",
          "branch_tap"
         ]
        }
@@ -2432,6 +2553,9 @@
          "elbow90",
          "elbow45",
          "tee",
+         "wye45",
+         "cross",
+         "reducer",
          "branch_tap"
         ]
        }
@@ -2440,13 +2564,25 @@
        "$ref": "#/$defs/joint_mode_opt",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
-        "eq": "tee"
+        "in": [
+         "tee",
+         "wye45",
+         "cross"
+        ]
        }
       },
       "reducer_dn2": {
        "$ref": "#/$defs/dn_opt",
        "title": "Reducer Outlet Size (DN)",
        "default": "40",
+       "x-solidcraft-visible-when": {
+        "field": "extend_type",
+        "eq": "reducer"
+       }
+      },
+      "reducer_kind": {
+       "$ref": "#/$defs/reducer_kind_opt",
+       "title": "Reducer Type (Concentric / Eccentric BOP·TOP)",
        "x-solidcraft-visible-when": {
         "field": "extend_type",
         "eq": "reducer"
@@ -2489,6 +2625,8 @@
          "elbow90",
          "elbow45",
          "tee",
+         "wye45",
+         "cross",
          "reducer",
          "branch_tap"
         ]
@@ -2579,6 +2717,223 @@
      "x-solidcraft-submit-label": "Extend / Tap Pipe"
     },
     "dialog_hook": true
+   },
+   {
+    "name": "place-support",
+    "kind": "command",
+    "effect": "edit",
+    "dialog_hook": true,
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS/ASME Pipe Supports & Hangers"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "Pipe Supports",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "KS/ASME Pipe Support & Hanger",
+     "description": "Places U-Bolt, Pipe Shoe, Clamp Hanger, or Trunnion supports on existing pipes with ASME B31.1 span guidance, auto-spacing, and assembly joints.",
+     "properties": {
+      "path_selection": {
+       "$ref": "#/$defs/pick_pipe_wall",
+       "title": "Select Pipe Cylindrical Face(s)",
+       "description": "Pick one or more straight pipe cylindrical walls."
+      },
+      "support_type": {
+       "$ref": "#/$defs/support_type_opt",
+       "title": "Support / Hanger Type"
+      },
+      "auto_detect_dn": {
+       "type": "boolean",
+       "title": "Auto-Detect Pipe DN",
+       "default": true
+      },
+      "insulation_thickness": {
+       "type": "number",
+       "title": "Insulation Clearance (mm)",
+       "minimum": 0,
+       "maximum": 300,
+       "default": 0,
+       "unit": "mm"
+      },
+      "shoe_height": {
+       "type": "number",
+       "title": "Shoe / Trunnion Height (mm)",
+       "minimum": 40,
+       "maximum": 2000,
+       "default": 100,
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "field": "support_type",
+        "in": [
+         "pipe_shoe",
+         "trunnion"
+        ]
+       }
+      },
+      "rod_length": {
+       "type": "number",
+       "title": "Hanger Rod Length (mm)",
+       "minimum": 50,
+       "maximum": 3000,
+       "default": 300,
+       "unit": "mm",
+       "x-solidcraft-visible-when": {
+        "field": "support_type",
+        "eq": "clamp_hanger"
+       }
+      },
+      "repeat_spacing_mm": {
+       "type": "number",
+       "title": "Auto-Repeat Spacing (mm, 0=single)",
+       "minimum": 0,
+       "maximum": 12000,
+       "default": 0,
+       "unit": "mm"
+      },
+      "bend_angle_deg": {
+       "type": "number",
+       "title": "Rotation Angle (deg, 0°=Up +Z)",
+       "minimum": -180,
+       "maximum": 360,
+       "default": 0
+      },
+      "joint_mode": {
+       "$ref": "#/$defs/joint_mode_opt",
+       "title": "Assembly Joint Mode"
+      },
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Standard",
+       "x-solidcraft-section": "Spec & Material Details"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Nominal Size (Manual Fallback)",
+       "default": "50",
+       "x-solidcraft-section": "Spec & Material Details"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Schedule",
+       "x-solidcraft-section": "Spec & Material Details",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule",
+       "x-solidcraft-section": "Spec & Material Details",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "material": {
+       "$ref": "#/$defs/material_opt",
+       "title": "Material (Default=Structural Steel SS400)",
+       "x-solidcraft-section": "Spec & Material Details"
+      },
+      "part_source": {
+       "$ref": "#/$defs/part_source_opt",
+       "title": "Part Source Mode",
+       "x-solidcraft-section": "Spec & Material Details"
+      }
+     },
+     "required": [
+      "path_selection"
+     ],
+     "x-solidcraft-icon": "icons/support.svg",
+     "x-solidcraft-sections": "collapsible",
+     "x-solidcraft-submit-label": "Place Support"
+    }
+   },
+   {
+    "name": "check-piping",
+    "kind": "command",
+    "effect": "edit",
+    "dialog_hook": true,
+    "slots": [
+     {
+      "kind": "menu",
+      "name": "Plugins",
+      "label": "KS/ASME Clash & Flow Audit"
+     },
+     {
+      "kind": "ribbon",
+      "name": "Model",
+      "label": "Piping Audit",
+      "model_group": false
+     }
+    ],
+    "input_schema": {
+     "type": "object",
+     "title": "KS/ASME Piping Clash, Clearance & Hydraulic Audit",
+     "description": "Audits 3D clashes & minimum clearance, dry vs operating mass, Darcy-Weisbach velocity & pressure drop, and flange bolt/gasket totals, updating the BOM panel.",
+     "properties": {
+      "standard": {
+       "$ref": "#/$defs/std_opt",
+       "title": "Reference Standard"
+      },
+      "dn": {
+       "$ref": "#/$defs/dn_opt",
+       "title": "Reference Nominal Size (DN)",
+       "default": "50"
+      },
+      "schedule_ks": {
+       "$ref": "#/$defs/schedule_ks_opt",
+       "title": "KS Schedule",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "ks"
+       }
+      },
+      "schedule_asme": {
+       "$ref": "#/$defs/schedule_asme_opt",
+       "title": "ASME Schedule",
+       "x-solidcraft-visible-when": {
+        "field": "standard",
+        "eq": "asme"
+       }
+      },
+      "fluid_service": {
+       "$ref": "#/$defs/fluid_service_opt",
+       "title": "Fluid Service (Operating Mass & Velocity)",
+       "default": "cw"
+      },
+      "flow_rate_m3h": {
+       "type": "number",
+       "title": "Design Flow Rate (m³/h)",
+       "minimum": 0,
+       "maximum": 100000,
+       "default": 15
+      },
+      "min_clearance_mm": {
+       "type": "number",
+       "title": "Min Clearance Threshold (mm)",
+       "minimum": 0,
+       "maximum": 1000,
+       "default": 25,
+       "unit": "mm"
+      },
+      "highlight_clashes": {
+       "type": "boolean",
+       "title": "Highlight Clashing Bodies in Viewport",
+       "default": true
+      }
+     },
+     "x-solidcraft-icon": "icons/check_piping.svg",
+     "x-solidcraft-submit-label": "Run Piping Audit"
+    }
    },
    {
     "name": "make",
@@ -3056,8 +3411,9 @@
        }
       },
       "reducer_dn2": {
-       "type": "string",
-       "title": "Small End Size (DN2 < Main DN)",
+       "$ref": "#/$defs/dn_opt",
+       "title": "Small End Size (Reducer Only)",
+       "default": "40",
        "x-solidcraft-visible-when": {
         "all": [
          {
@@ -3069,90 +3425,23 @@
           "eq": "reducer_con"
          }
         ]
-       },
-       "oneOf": [
-        {
-         "const": "15",
-         "title": "15A / DN15 (1/2\")"
-        },
-        {
-         "const": "20",
-         "title": "20A / DN20 (3/4\")"
-        },
-        {
-         "const": "25",
-         "title": "25A / DN25 (1\")"
-        },
-        {
-         "const": "32",
-         "title": "32A / DN32 (1-1/4\")"
-        },
-        {
-         "const": "40",
-         "title": "40A / DN40 (1-1/2\")"
-        },
-        {
-         "const": "50",
-         "title": "50A / DN50 (2\")"
-        },
-        {
-         "const": "65",
-         "title": "65A / DN65 (2-1/2\")"
-        },
-        {
-         "const": "80",
-         "title": "80A / DN80 (3\")"
-        },
-        {
-         "const": "90",
-         "title": "90A / DN90 (3-1/2\")"
-        },
-        {
-         "const": "100",
-         "title": "100A / DN100 (4\")"
-        },
-        {
-         "const": "125",
-         "title": "125A / DN125 (5\")"
-        },
-        {
-         "const": "150",
-         "title": "150A / DN150 (6\")"
-        },
-        {
-         "const": "200",
-         "title": "200A / DN200 (8\")"
-        },
-        {
-         "const": "250",
-         "title": "250A / DN250 (10\")"
-        },
-        {
-         "const": "300",
-         "title": "300A / DN300 (12\")"
-        },
-        {
-         "const": "350",
-         "title": "350A / DN350 (14\")"
-        },
-        {
-         "const": "400",
-         "title": "400A / DN400 (16\")"
-        },
-        {
-         "const": "450",
-         "title": "450A / DN450 (18\")"
-        },
-        {
-         "const": "500",
-         "title": "500A / DN500 (20\")"
-        },
-        {
-         "const": "550",
-         "title": "550A / DN550 (22\")"
-        }
-       ],
-       "default": "40"
+       }
+      },
+      "reducer_kind": {
+       "$ref": "#/$defs/reducer_kind_opt",
+       "title": "Reducer Type (Concentric / Eccentric BOP·TOP)",
+       "x-solidcraft-visible-when": {
+        "all": [
+         {
+          "field": "category",
+          "eq": "fitting"
+         },
+         {
+          "field": "fitting_type",
+          "eq": "reducer_con"
+         }
+        ]
+       }
       },
       "branch_dn": {
        "$ref": "#/$defs/branch_dn_opt",
@@ -3681,7 +3970,14 @@
    "sketch.line3d",
    "sketch.arc3d",
    "sketch.include_3d",
-   "sketch.constraint.coincident"
+   "sketch.constraint.coincident",
+   "solid.loft",
+   "sketch.polygon.circumscribed",
+   "inspect.interference",
+   "inspect.clearance",
+   "storage.get",
+   "storage.set",
+   "storage.patch"
   ],
   "limits": {
    "fuel": 50000000000,
@@ -3705,7 +4001,8 @@
    {
     "entry": "refresh-bom",
     "on": [
-     "design.changed"
+     "design.changed",
+     "design.links_changed"
     ]
    }
   ],
@@ -3739,13 +4036,18 @@
            "label": "Refresh BOM",
            "icon": null,
            "entry": "refresh-bom"
+          },
+          {
+           "label": "Audit Clash & Flow",
+           "icon": null,
+           "entry": "check-piping"
           }
          ]
         }
        },
        {
         "widget": {
-         "text": "Live piping, fittings, flanges, valves & steel BOM summary"
+         "text": "Live piping, fittings, flanges, valves, supports, insulation & steel BOM"
         }
        },
        {
@@ -3784,6 +4086,13 @@
            {
             "key": "library_status",
             "label": "Library Status",
+            "kind": "text",
+            "choices": [],
+            "on_change": null
+           },
+           {
+            "key": "audit_status",
+            "label": "Piping Audit",
             "kind": "text",
             "choices": [],
             "on_change": null
@@ -3845,6 +4154,7 @@
     }
    ],
    "workspaces": []
-  }
+  },
+  "data_format": 1
  }
 }
